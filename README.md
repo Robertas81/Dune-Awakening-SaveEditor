@@ -17,11 +17,11 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 | **Solari currency** | Only House Scrip (`currency_id = 1`) editable | **Added Solari (`currency_id = 0`) editing** alongside House Scrip on the **Factions** tab |
 | **Quest completion** | Finish one objective at a time | **Added Complete All Quests & Clear Active Contracts** to finish all unfinished Journey objectives at once or clear accepted `ContractItem` entries (`inventory_type = 29`) |
 | **Spawned item stats** | Copies raw `stats` from an existing item (cloning damage & installed mods) | **Starts clean** (`fresh_item_stats()`): full durability, stripped `FAugmentedItemStats`, preserving extra custom fields |
-| **Backup restore** | Returned non-existent safety path; error path still reported `"Restored ..."` | Returns actual `backup-prerestore-<mtime>` path and aborts cleanly on `OSError` |
+| **Backup restore** | Returned non-existent safety path; error path still reported `"Restored ..."` | Fixes dialog button clipping/scrolling, sorts newest-first by mtime, restores matching `SOLO/` backups, returns actual safety path, and aborts cleanly on `OSError` |
 | **Older / partial saves** | Could crash if perk, research, or building tables were missing, or on SQLite < 3.45 | Explicit SQLite `jsonb()` check + graceful fallbacks for missing optional tables/components |
 | **Mods & Loadouts** | `KeyError` when writing gear with unlisted augment IDs | Preserves existing `AppliedAugmentRollData` for unlisted augments without crashing |
 | **Dirty state & UI polish** | No-op faction/research edits marked save dirty; closing `ModsDialog` broke wheel scroll; un-debounced searches | Accurate `dirty` tracking, root-level `ScrollFrame` wheel dispatcher, debounced inventory/research search, cached quest states |
-| **Test suite** | 62 baseline tests | **72 passing tests** (+10 new feature & regression tests) |
+| **Test suite** | 62 baseline tests | **74 passing tests** (+12 new feature & regression tests) |
 
 ## What you can edit
 

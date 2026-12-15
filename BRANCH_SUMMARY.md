@@ -21,9 +21,10 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 
 - **Clean Item Spawning** ([`catalog.py`](src/dune_save_editor/catalog.py), [`app.py`](src/dune_save_editor/app.py)):
   - Added `fresh_item_stats()` and updated `SaveEditorApp.add_item()` so newly spawned items strip `FAugmentedItemStats` and restore full `CurrentDurability` / `DecayedMaxDurability` instead of cloning damage or installed mods from existing items in the save.
-- **Backup Restoration Fixes** ([`loadouts.py`](src/dune_save_editor/loadouts.py), [`app.py`](src/dune_save_editor/app.py)):
-  - Fixed `restore_backup()` to construct `safety` with the `-{mtime}` suffix so the returned `Path` matches the pre-restore file written on disk.
-  - Fixed `SaveEditorApp._restore_backup()` to return early on `OSError` (reopening the original save only if it still exists) instead of falsely reporting `"Restored ..."`.
+- **Backup Restoration Fixes** ([`loadouts.py`](src/dune_save_editor/loadouts.py), [`dialogs.py`](src/dune_save_editor/dialogs.py), [`app.py`](src/dune_save_editor/app.py)):
+  - Fixed `BackupsDialog` pack order and added a vertical scrollbar, `File` column, double-click restore, and default selection so **Restore Selected Backup** is never clipped on high-DPI displays.
+  - Updated `list_backups()` to sort newest-first by modification time and `restore_backup()` to also restore matching `SOLO/CharacterData.json` and `SOLO/Level.json` backups (creating safety copies first).
+  - Fixed `restore_backup()` to construct `safety` with the `-{mtime}` suffix so the returned `Path` matches the pre-restore file written on disk, and fixed `SaveEditorApp._restore_backup()` to return early on `OSError` and show a confirmation dialog on success.
 - **Save Validation, Optional Tables & Dirty Tracking** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py)):
   - Added an upfront `SELECT jsonb('{}')` check in `DuneSave._validate_database()` to fail fast with a clear `SaveFormatError` on runtimes older than SQLite 3.45.
   - Added `_table_has_columns()` guards to `purchased_keystones()`, `unlock_keystones()`, and `unlock_research()` for optional tables (`purchased_specialization_keystones`, `specialization_keystones_map`, `building_progression_learned_building_sets`).
@@ -39,4 +40,4 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 ## Tests & Verification
 
 - Added unit and integration tests in [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **72 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
+- Verified **74 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.

@@ -252,3 +252,87 @@ def test_optional_keystone_and_building_tables_degrade_gracefully(tmp_path):
     assert save.unlock_research(player, ["BLD_Z_Patent"]) == 0
     assert not save.dirty
     save.close()
+
+
+def test_list_backups_sorts_newest_first_by_mtime(tmp_path):
+    import os
+
+    source = tmp_path / "game.db"
+    backup_dir = tmp_path / "Save Editor Backups"
+    backup_dir.mkdir()
+    older_prerestore = backup_dir / "game.db.backup-prerestore-100"
+    newer_timestamped = backup_dir / "game.db.backup-20261215-160000-000000"
+    older_prerestore.write_bytes(b"old")
+    newer_timestamped.write_bytes(b"new")
+    os.utime(older_prerestore, (1000, 1000))
+    os.utime(newer_timestamped, (2000, 2000))
+
+    assert list_backups(source) == [newer_timestamped, older_prerestore]
+
+
+def test_restore_backup_also_restores_matching_solo_metadata(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    solo_dir = tmp_path / "SOLO"
+    solo_dir.mkdir()
+    char_data = solo_dir / "CharacterData.json"
+    level_file = solo_dir / "Level.json"
+    char_data.write_text(
+        json.dumps({"Version": 12, "CharacterName": "OldName"}), encoding="utf-8"
+    )
+    level_file.write_text("7", encoding="utf-8")
+
+    save = DuneSave.open(source)
+    save._db.executescript(
+        """
+        CREATE TABLE actor_fgl_entities (
+            actor_id INTEGER NOT NULL, entity_id INTEGER NOT NULL,
+            slot_name TEXT NOT NULL, PRIMARY KEY (actor_id, entity_id)
+        ) STRICT;
+        CREATE TABLE fgl_entities (
+            entity_id INTEGER PRIMARY KEY, components BLOB NOT NULL
+        ) STRICT;
+        INSERT INTO actor_fgl_entities VALUES (11, 4140933718472671551, 'DuneCharacter');
+        """
+    )
+    save._db.execute(
+        "INSERT INTO fgl_entities VALUES (4140933718472671551, jsonb(?))",
+        (
+            json.dumps(
+                {
+                    "FLevelComponent": [
+                        0,
+                        {
+                            "TotalXPEarned": 2464,
+                            "TotalSkillPoints": 6,
+                            "UnspentSkillPoints": 5,
+                            "KeystoneBonusSkillPoints": 0,
+                        },
+                    ]
+                }
+            ),
+        ),
+    )
+    save.rename_player(1, "NewName")
+    save.update_character_progression(
+        1,
+        total_xp_earned=500_000,
+        total_skill_points=199,
+        unspent_skill_points=198,
+        keystone_bonus_skill_points=0,
+    )
+    backup = save.save()
+    save.close()
+    assert backup is not None
+    assert json.loads(char_data.read_text(encoding="utf-8"))["CharacterName"] == "NewName"
+    assert level_file.read_text(encoding="utf-8") == "200"
+
+    safety = restore_backup(backup, source)
+    assert safety is not None and safety.exists()
+    assert json.loads(char_data.read_text(encoding="utf-8"))["CharacterName"] == "OldName"
+    assert level_file.read_text(encoding="utf-8") == "7"
+    assert list((tmp_path / "Save Editor Backups").glob("CharacterData.json.backup-prerestore-*"))
+    assert list((tmp_path / "Save Editor Backups").glob("Level.json.backup-prerestore-*"))
+    reopened = DuneSave.open(source)
+    assert reopened.players()[0].character_name == "Test Character"
+    reopened.close()

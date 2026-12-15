@@ -119,11 +119,18 @@ def list_backups(save_path: Path | str) -> list[Path]:
     """Backups made by DuneSave.save() for this save file, newest first."""
     path = Path(save_path)
     folder = path.parent / BACKUP_DIRECTORY_NAME
-    return sorted(folder.glob(f"{path.name}.backup-*"), reverse=True)
+    return sorted(
+        folder.glob(f"{path.name}.backup-*"),
+        key=lambda item: (item.stat().st_mtime, item.name),
+        reverse=True,
+    )
 
 
 def restore_backup(backup: Path | str, save_path: Path | str) -> Path | None:
     """Copy a backup over the save, first keeping the current file as a safety copy."""
+    backup_path = Path(backup)
+    if not backup_path.is_file():
+        raise FileNotFoundError(f"Backup file not found: {backup_path}")
     target = Path(save_path)
     safety: Path | None = None
     if target.exists():
@@ -134,5 +141,26 @@ def restore_backup(backup: Path | str, save_path: Path | str) -> Path | None:
         )
         safety.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, safety)
-    shutil.copy2(backup, target)
+    shutil.copy2(backup_path, target)
+
+    prefix = f"{target.name}.backup-"
+    stamp = (
+        backup_path.name.removeprefix(prefix) if backup_path.name.startswith(prefix) else ""
+    )
+    solo_dir = target.parent / "SOLO"
+    if stamp and not stamp.startswith("prerestore") and solo_dir.is_dir():
+        for meta_name in ("CharacterData.json", "Level.json"):
+            meta_backup = backup_path.parent / f"{meta_name}.backup-{stamp}"
+            if not meta_backup.is_file():
+                continue
+            meta_target = solo_dir / meta_name
+            if meta_target.exists():
+                meta_safety = (
+                    target.parent
+                    / BACKUP_DIRECTORY_NAME
+                    / f"{meta_name}.backup-prerestore-{int(meta_target.stat().st_mtime)}"
+                )
+                meta_safety.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(meta_target, meta_safety)
+            shutil.copy2(meta_backup, meta_target)
     return safety

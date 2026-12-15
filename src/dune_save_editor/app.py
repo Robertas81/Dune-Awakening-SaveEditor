@@ -2591,7 +2591,7 @@ class SaveEditorApp:
         self.save.close()
         self.save = None
         try:
-            restore_backup(backup, path)
+            safety = restore_backup(backup, path)
         except OSError as exc:
             messagebox.showerror("Restore failed", str(exc))
             if path.exists():
@@ -2599,6 +2599,8 @@ class SaveEditorApp:
             return
         self._open_path(path)
         self.status_text.set(f"Restored {backup.name}")
+        detail = f"\n\nSafety copy: {safety.name}" if safety else ""
+        messagebox.showinfo("Backup restored", f"Restored {backup.name}.{detail}")
 
     def save_changes(self) -> None:
         if not self.save:

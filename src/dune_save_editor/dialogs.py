@@ -380,7 +380,8 @@ class BackupsDialog:
         self.restore = restore
         self.window = tk.Toplevel(parent)
         self.window.title("Backups")
-        self.window.geometry("640x340")
+        self.window.geometry("720x440")
+        self.window.minsize(520, 320)
         self.window.transient(parent)
         ttk.Label(
             self.window,
@@ -388,24 +389,63 @@ class BackupsDialog:
                 "A backup is made automatically every time you press Save Changes. "
                 "Restoring replaces the save file and keeps your current file as a safety copy."
             ),
-            wraplength=600,
+            wraplength=680,
             padding=8,
         ).pack(fill=tk.X)
-        self.tree = ttk.Treeview(self.window, columns=("when", "size"), show="headings")
-        self.tree.heading("when", text="Backup made")
-        self.tree.heading("size", text="Size (KB)")
-        self.tree.pack(fill=tk.BOTH, expand=True, padx=8)
-        self.paths: dict[str, Path] = {}
-        for path in list_backups(save_path):
-            stat = path.stat()
-            when = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-            self.paths[self.tree.insert("", tk.END, values=(when, stat.st_size // 1024))] = path
-        ttk.Button(
-            self.window,
+
+        actions = ttk.Frame(self.window)
+        actions.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=8)
+        self.restore_button = ttk.Button(
+            actions,
             text="Restore Selected Backup",
             command=self._restore,
             style="Accent.TButton",
-        ).pack(fill=tk.X, padx=8, pady=8)
+        )
+        self.restore_button.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(actions, text="Close", command=self.window.destroy).pack(
+            side=tk.RIGHT, padx=(8, 0)
+        )
+
+        table = ttk.Frame(self.window)
+        table.pack(fill=tk.BOTH, expand=True, padx=8)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(
+            table, columns=("when", "name", "size"), show="headings", selectmode="browse"
+        )
+        self.tree.heading("when", text="Backup made")
+        self.tree.heading("name", text="File")
+        self.tree.heading("size", text="Size (KB)")
+        self.tree.column("when", width=160, stretch=False)
+        self.tree.column("name", width=360, stretch=True)
+        self.tree.column("size", width=85, stretch=False, anchor=tk.E)
+        scrollbar = ttk.Scrollbar(table, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.tree.bind("<Double-1>", lambda _event: self._restore())
+
+        self.paths: dict[str, Path] = {}
+        backups = list_backups(save_path)
+        for path in backups:
+            stat = path.stat()
+            when = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            row_id = self.tree.insert(
+                "", tk.END, values=(when, path.name, stat.st_size // 1024)
+            )
+            self.paths[row_id] = path
+        if backups:
+            first = self.tree.get_children()[0]
+            self.tree.selection_set(first)
+            self.tree.focus(first)
+        else:
+            self.restore_button.configure(state=tk.DISABLED)
+            ttk.Label(
+                self.window,
+                text="No backups found yet. Press Save Changes to create the first backup.",
+                style="Muted.TLabel",
+                padding=(8, 4),
+            ).pack(anchor=tk.W)
 
     def _restore(self) -> None:
         selected = self.tree.selection()
