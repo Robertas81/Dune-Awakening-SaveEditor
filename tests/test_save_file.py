@@ -619,7 +619,7 @@ def test_character_progression_round_trip_and_solo_level_sync(tmp_path):
         CREATE TABLE actor_fgl_entities (
             actor_id INTEGER NOT NULL,
             entity_id INTEGER NOT NULL,
-            name TEXT NOT NULL,
+            slot_name TEXT NOT NULL,
             PRIMARY KEY (actor_id, entity_id)
         ) STRICT;
         CREATE TABLE fgl_entities (

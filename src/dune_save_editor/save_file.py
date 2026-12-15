@@ -378,13 +378,19 @@ class DuneSave:
         ):
             return None
         pawn_id = self._player_actor_ids(player_row_id)["pawn"]
+        has_slot = self._table_has_columns("actor_fgl_entities", {"slot_name"})
+        order_by = (
+            "CASE WHEN afe.slot_name = 'DuneCharacter' THEN 0 ELSE 1 END, afe.entity_id"
+            if has_slot
+            else "afe.entity_id"
+        )
         rows = self._db.execute(
-            """
+            f"""
             SELECT fe.entity_id, json(fe.components)
             FROM actor_fgl_entities AS afe
             JOIN fgl_entities AS fe ON fe.entity_id = afe.entity_id
             WHERE afe.actor_id = ?
-            ORDER BY CASE WHEN afe.name = 'DuneCharacter' THEN 0 ELSE 1 END, afe.entity_id
+            ORDER BY {order_by}
             """,
             (pawn_id,),
         ).fetchall()
