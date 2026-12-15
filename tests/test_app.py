@@ -5,6 +5,7 @@ from dune_save_editor.app import (
     durability_summary,
     effective_max_durability,
     inventory_weight_summary,
+    resolved_add_grade,
     visible_catalog_columns,
     visible_inventory_columns,
 )
@@ -140,3 +141,36 @@ def test_scroll_steps_handle_windows_and_x11_wheel_events():
     assert ScrollFrame._steps(SimpleNamespace(num="??", delta=-240)) == 2
     assert ScrollFrame._steps(SimpleNamespace(num=4, delta=0)) == -1
     assert ScrollFrame._steps(SimpleNamespace(num=5, delta=0)) == 1
+
+
+def test_resolved_add_grade_uses_max_grade_only_for_graded_items():
+    graded = CatalogItem(
+        template_id="UniqueSda6",
+        display_name="Way of the Misr",
+        description="",
+        max_stack_size=1,
+        max_durability=100.0,
+        item_size=1.0,
+        tags=("Items.Holsters.RangedWeapons.Light.Pistol",),
+        enabled=True,
+        deprecated=False,
+        category_name="Weapons",
+        quality_levels=(1, 2, 3, 4, 5),
+    )
+    ungraded = CatalogItem(
+        template_id="BauxiteOre",
+        display_name="Bauxite Ore",
+        description="",
+        max_stack_size=500,
+        max_durability=0.0,
+        item_size=0.6,
+        tags=(),
+        enabled=True,
+        deprecated=False,
+        category_name="Resources",
+        quality_levels=(),
+    )
+
+    assert resolved_add_grade(graded, 0, True) == 5
+    assert resolved_add_grade(graded, 2, False) == 2
+    assert resolved_add_grade(ungraded, 0, True) == 0

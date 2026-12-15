@@ -16,17 +16,17 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 | **Character rename** | Updated `game.db` only; reverted by `SOLO/CharacterData.json` | Syncs `SOLO/CharacterData.json` on Save (with backup) and applies name changes from **Apply Character Statistics** |
 | **Solari currency** | Only House Scrip (`currency_id = 1`) editable | **Added Solari (`currency_id = 0`) editing** alongside House Scrip on the **Factions** tab |
 | **Quest completion** | Finish one objective at a time | **Added Complete All Quests & Clear Active Contracts** to finish all unfinished Journey objectives at once or clear accepted `ContractItem` entries (`inventory_type = 29`) |
-| **Spawned item stats** | Copies raw `stats` from an existing item (cloning damage & installed mods) | **Starts clean** (`fresh_item_stats()`): full durability, stripped `FAugmentedItemStats`, preserving extra custom fields |
+| **Spawned item stats & max grade** | Copies raw `stats` (cloning damage & mods); adds whatever grade row is selected with no grade upgrade button | **Starts clean** (`fresh_item_stats()`), defaults **Always max grade** ON (spawns graded gear at Grade 5), adds **Max Grade** button for existing inventory gear, and defaults Research **Augment grade** to `5` |
 | **Backup restore** | Returned non-existent safety path; error path still reported `"Restored ..."` | Fixes dialog button clipping/scrolling, sorts newest-first by mtime, restores matching `SOLO/` backups, returns actual safety path, and aborts cleanly on `OSError` |
 | **Older / partial saves** | Could crash if perk, research, or building tables were missing, or on SQLite < 3.45 | Explicit SQLite `jsonb()` check + graceful fallbacks for missing optional tables/components |
 | **Mods & Loadouts** | `KeyError` when writing gear with unlisted augment IDs | Preserves existing `AppliedAugmentRollData` for unlisted augments without crashing |
 | **Dirty state & UI polish** | No-op faction/research edits marked save dirty; closing `ModsDialog` broke wheel scroll; un-debounced searches | Accurate `dirty` tracking, root-level `ScrollFrame` wheel dispatcher, debounced inventory/research search, cached quest states |
-| **Research & Blueprints** | Regular Research tree only (`research_catalog.json`) | **Added Unhide All Uniques Blueprints (456) & Augmentations Blueprints (160)** with configurable **Blueprints learned (uses)** (`1–9,999`) and **Augment grade** (`1–5`), updating both `m_TechKnowledgeData` and `m_KnownItemRecipes` |
-| **Test suite** | 62 baseline tests | **77 passing tests** (+15 new feature & regression tests) |
+| **Research & Blueprints** | Regular Research tree only (`research_catalog.json`) | **Added Unhide All Uniques Blueprints (456) & Augmentations Blueprints (160)** with configurable **Blueprints learned (uses)** (`1–9,999`) and **Augment grade** (`1–5`, default `5`), updating both `m_TechKnowledgeData` and `m_KnownItemRecipes` |
+| **Test suite** | 62 baseline tests | **79 passing tests** (+17 new feature & regression tests) |
 
 ## What you can edit
 
-- **Inventories:** add, remove, or change items in your backpack and owned vehicles, including Grade 1-5 gear. Filter by category and grade, edit several stacks at once, and attach mods with saved loadout presets.
+- **Inventories:** add, remove, or change items in your backpack and owned vehicles, including Grade 1-5 gear (with **Always max grade** enabled by default and a **Max Grade** upgrade button for existing gear). Filter by category and grade, edit several stacks at once, and attach mods with saved loadout presets.
 - **Character Statistics:** character name, character XP & skill points (character level), health, Intel Points, hydration, heat, spice, and more, plus a save overview.
 - **Specializations & Level:** XP and level for all five tracks, a perk overview with bonus totals, and perk unlocking.
 - **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.

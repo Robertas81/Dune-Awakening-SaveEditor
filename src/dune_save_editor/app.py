@@ -152,6 +152,13 @@ def durability_summary(record: InventoryItem, catalog_item: CatalogItem | None) 
     return f"{current_text}/{maximum_text}"
 
 
+def resolved_add_grade(item: CatalogItem, selected_grade: int, always_max_grade: bool) -> int:
+    """Return the quality grade to use when adding a catalog item."""
+    if always_max_grade and item.quality_levels:
+        return max(item.quality_levels)
+    return selected_grade
+
+
 @dataclass(frozen=True, slots=True)
 class CatalogChoice:
     item: CatalogItem
@@ -204,6 +211,7 @@ class SaveEditorApp:
         self.research_catalog = load_research_catalog()
         self.blueprint_catalog = load_blueprint_catalog()
         self.catalog_grade = tk.StringVar(value=ALL_GRADES)
+        self.always_max_grade = tk.BooleanVar(value=True)
         self.inventory_category = tk.StringVar(value=ALL_CATEGORIES)
         self.inventory_grade = tk.StringVar(value=ALL_GRADES)
         self.grade_choices = (ALL_GRADES, "Base (0)", "1", "2", "3", "4", "5")
@@ -769,6 +777,13 @@ class SaveEditorApp:
                 "Compact.TButton",
             ),
             (
+                "Max Grade",
+                self.upgrade_to_max_grade,
+                "Upgrades selected graded gear to its maximum grade (Grade 5). "
+                "Ungraded items are unchanged.",
+                "Compact.TButton",
+            ),
+            (
                 "Remove",
                 self.remove_item,
                 "Removes the selected stack (Delete key).",
@@ -840,8 +855,19 @@ class SaveEditorApp:
         )
         grade_box.pack(side=tk.LEFT, padx=(6, 10))
         grade_box.bind("<<ComboboxSelected>>", lambda _event: self._populate_catalog())
+        max_grade_check = ttk.Checkbutton(
+            category_row,
+            text="Always max grade",
+            variable=self.always_max_grade,
+        )
+        max_grade_check.pack(side=tk.LEFT)
         tip(category_box, "Show only one kind of item, such as Weapons or Armor.")
         tip(grade_box, "Grade is the item tier (1-5). 'Base' is the ungraded version.")
+        tip(
+            max_grade_check,
+            "When checked, adding any graded item uses its highest grade (Grade 5) "
+            "regardless of which grade row is selected. Ungraded items stay Grade 0.",
+        )
         # In the search row, like the inventory's, so the narrow filter row can't squeeze it out.
         self.catalog_columns_button = ttk.Menubutton(search_row, text="Columns")
         self.catalog_columns_button.pack(side=tk.RIGHT, padx=(8, 0), before=catalog_entry)
@@ -1199,7 +1225,7 @@ class SaveEditorApp:
             f"How many learned crafting uses to grant per blueprint (1 to {MAX_BLUEPRINT_USES:,}).",
         )
         ttk.Label(blueprints, text="Augment grade:").pack(side=tk.LEFT)
-        self.augment_blueprint_grade_var = tk.StringVar(value="1")
+        self.augment_blueprint_grade_var = tk.StringVar(value="5")
         self.augment_blueprint_grade_box = ttk.Combobox(
             blueprints,
             textvariable=self.augment_blueprint_grade_var,
@@ -1210,7 +1236,8 @@ class SaveEditorApp:
         self.augment_blueprint_grade_box.pack(side=tk.LEFT, padx=(6, 12))
         tip(
             self.augment_blueprint_grade_box,
-            "Grade (1-5) for Augmentation blueprints. Regular Uniques always use grade 0.",
+            "Grade (1-5, defaults to max grade 5) for Augmentation blueprints. "
+            "Regular Uniques always use grade 0.",
         )
         self.unlock_uniques_button = ttk.Button(
             blueprints,
@@ -1424,7 +1451,7 @@ class SaveEditorApp:
         try:
             grade = int(raw_grade)
         except ValueError:
-            grade = 1
+            grade = 5
         grade = max(1, min(5, grade))
         self._unlock_blueprint_set(
             "Augmentation",
@@ -2560,7 +2587,7 @@ class SaveEditorApp:
             messagebox.showinfo("Select an item", "Select an item from the catalog first.")
             return
         item = choice.item
-        grade = choice.quality_level
+        grade = resolved_add_grade(item, choice.quality_level, self.always_max_grade.get())
         try:
             quantity = int(self.quantity.get())
         except (TypeError, ValueError, tk.TclError):
@@ -2593,6 +2620,7 @@ class SaveEditorApp:
             messagebox.showerror("Could not add item", str(exc))
             return
         self._populate_inventory()
+        self._refresh_save_state()
         grade_text = f", Grade {grade}" if grade else ""
         self.status_text.set(f"Added {quantity} × {item.display_name}{grade_text} (not saved yet)")
 
@@ -2713,6 +2741,54 @@ class SaveEditorApp:
             f"Changed {record.template_id} durability to {_display_number(value)}/"
             f"{_display_number(maximum)} (not saved yet)"
         )
+
+    def upgrade_to_max_grade(self) -> None:
+        if not self.save or not self.inventory:
+            messagebox.showinfo("Open a save", "Open a game.db file first.")
+            return
+        records = self._selected_inventory_items()
+        if not records:
+            messagebox.showinfo("Select an item", "Select one or more inventory items first.")
+            return
+        upgraded = 0
+        already_max = 0
+        skipped_ungraded = 0
+        for record in records:
+            catalog_item = catalog_item_for_template(self.catalog_by_id, record.template_id)
+            target = (
+                max(catalog_item.quality_levels)
+                if catalog_item and catalog_item.quality_levels
+                else 0
+            )
+            if target == 0:
+                skipped_ungraded += 1
+                continue
+            if record.quality_level >= target:
+                already_max += 1
+                continue
+            try:
+                if self.save.update_item_quality_level(record.item_id, target):
+                    upgraded += 1
+            except SaveError as exc:
+                messagebox.showerror("Could not upgrade grade", str(exc))
+                break
+        self._populate_inventory()
+        self._refresh_save_state()
+        if upgraded:
+            notes = []
+            if already_max:
+                notes.append(f"{already_max} already max")
+            if skipped_ungraded:
+                notes.append(f"{skipped_ungraded} ungraded")
+            suffix = f" ({', '.join(notes)})" if notes else ""
+            self.status_text.set(
+                f"Upgraded {upgraded} item(s) to max grade{suffix} (not saved yet)"
+            )
+        else:
+            messagebox.showinfo(
+                "Nothing to upgrade",
+                "Selected item(s) are either already at max grade or do not have grades.",
+            )
 
     def remove_item(self) -> None:
         if not self.save:

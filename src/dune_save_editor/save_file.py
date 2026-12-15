@@ -1552,6 +1552,33 @@ class DuneSave:
             raise InventoryError("Item no longer exists")
         self.dirty = True
 
+    def update_item_quality_level(self, item_id: int, quality_level: int) -> bool:
+        """Set an item's quality grade (0-5); returns True if changed, False on no-op."""
+        if isinstance(quality_level, bool) or not isinstance(quality_level, int):
+            raise InventoryError(
+                f"Grade must be a whole number between 0 and {MAX_BLUEPRINT_QUALITY}"
+            )
+        if not 0 <= quality_level <= MAX_BLUEPRINT_QUALITY:
+            raise InventoryError(
+                f"Grade must be a whole number between 0 and {MAX_BLUEPRINT_QUALITY}"
+            )
+        row = self._db.execute(
+            "SELECT quality_level FROM items WHERE id = ?", (item_id,)
+        ).fetchone()
+        if not row:
+            raise InventoryError("Item no longer exists")
+        if int(row[0]) == quality_level:
+            return False
+        with self._db:
+            cursor = self._db.execute(
+                "UPDATE items SET quality_level = ? WHERE id = ?",
+                (quality_level, item_id),
+            )
+        if cursor.rowcount != 1:
+            raise InventoryError("Item no longer exists")
+        self.dirty = True
+        return True
+
     def update_item_durability(
         self, item_id: int, current_durability: float, maximum_durability: float
     ) -> None:

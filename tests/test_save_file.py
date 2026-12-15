@@ -806,3 +806,28 @@ def test_unlock_blueprints_rejects_invalid_inputs(tmp_path):
     with pytest.raises(StatError):
         save.unlock_blueprints(1, ("  ", ""), 1)
     save.close()
+
+
+def test_update_item_quality_level_round_trip_and_validation(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    save.dirty = False
+
+    assert save.update_item_quality_level(900, 0) is False
+    assert not save.dirty
+
+    assert save.update_item_quality_level(900, 5) is True
+    assert save.dirty
+    save.save()
+    save.close()
+
+    reopened = DuneSave.open(source)
+    items = reopened.inventory_items(20)
+    assert items[0].quality_level == 5
+    for bad in (-1, 6, True):
+        with pytest.raises(InventoryError):
+            reopened.update_item_quality_level(900, bad)
+    with pytest.raises(InventoryError):
+        reopened.update_item_quality_level(999_999, 5)
+    reopened.close()
