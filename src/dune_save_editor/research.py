@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 RESEARCH_CATALOG_FORMAT_VERSION = 1
+BLUEPRINT_CATALOG_FORMAT_VERSION = 1
 # Material tier by folder name. Folders under "Uniques" hold unlockable/unique items, not
 # researchable ones, so they are not part of the Research tree.
 TIERS = {
@@ -47,6 +48,15 @@ class ResearchNode:
     @property
     def category_label(self) -> str:
         return CATEGORY_LABELS.get(self.category, self.category)
+
+
+@dataclass(frozen=True, slots=True)
+class BlueprintCatalog:
+    """Bundled recipe IDs for Unique items and Augmentations learned as limited-use blueprints."""
+
+    uniques: tuple[str, ...]
+    unique_groups: tuple[str, ...]
+    augmentations: tuple[str, ...]
 
 
 def _humanize(text: str) -> str:
@@ -157,4 +167,17 @@ def load_research_catalog(path: Path | str | None = None) -> tuple[ResearchNode,
     return tuple(
         ResearchNode(**{**record, "members": tuple(record["members"])})
         for record in payload["nodes"]
+    )
+
+
+def load_blueprint_catalog(path: Path | str | None = None) -> BlueprintCatalog:
+    """Load bundled Unique and Augmentation blueprint recipe IDs."""
+    default = files("dune_save_editor.data") / "blueprint_catalog.json"
+    payload = json.loads(Path(path or str(default)).read_text(encoding="utf-8"))
+    if payload.get("format_version") != BLUEPRINT_CATALOG_FORMAT_VERSION:
+        raise ValueError("Unsupported blueprint catalog format")
+    return BlueprintCatalog(
+        uniques=tuple(str(entry) for entry in payload["uniques"]),
+        unique_groups=tuple(str(entry) for entry in payload.get("unique_groups", ())),
+        augmentations=tuple(str(entry) for entry in payload["augmentations"]),
     )

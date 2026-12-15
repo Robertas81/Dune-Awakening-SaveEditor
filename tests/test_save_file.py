@@ -4,7 +4,9 @@ import sqlite3
 
 import pytest
 
+from dune_save_editor.research import load_blueprint_catalog, load_research_catalog
 from dune_save_editor.save_file import (
+    MAX_BLUEPRINT_USES,
     DuneSave,
     InventoryError,
     SaveChangedError,
@@ -701,3 +703,106 @@ def test_character_progression_round_trip_and_solo_level_sync(tmp_path):
         '(TagName="Skills.Ability.CablePull")': {"SkillPointsSpent": 1}
     }
     reopened.close()
+
+
+def test_blueprint_catalog_loads_uniques_and_augmentations():
+    catalog = load_blueprint_catalog()
+    assert len(catalog.uniques) == 456
+    assert len(catalog.unique_groups) == 5
+    assert len(catalog.augmentations) == 160
+    assert all(entry and not entry.isspace() for entry in catalog.uniques)
+    assert all(entry and not entry.isspace() for entry in catalog.augmentations)
+    assert len({entry.casefold() for entry in catalog.uniques}) == len(catalog.uniques)
+    assert len({entry.casefold() for entry in catalog.augmentations}) == len(catalog.augmentations)
+    for expected in (
+        "RecyclerDUMMY_UniqueCutteray2",
+        "PowerPack_Unique_Regen_01_recipe",
+        "Stillsuit_Unique_Armored_01_Top_recipe",
+        "Kindjal_Unique_Blood_01_recipe",
+        "Exoskeleton_Heavy06_Unique_Top_Recipe",
+    ):
+        assert expected in catalog.uniques
+    research_recipes = {
+        node.key[4:].casefold()
+        for node in load_research_catalog()
+        if node.key.startswith("RCP_")
+    }
+    assert research_recipes.isdisjoint(entry.casefold() for entry in catalog.uniques)
+    assert research_recipes.isdisjoint(entry.casefold() for entry in catalog.augmentations)
+
+
+def test_unlock_blueprints_unhides_updates_and_preserves_grades(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    pawn_id = save._player_actor_ids(1)["pawn"]
+    props = save._actor_documents(pawn_id)["properties"]
+    props["TechKnowledgePlayerComponent"]["m_TechKnowledge"] = {"m_TechKnowledgeData": []}
+    save._db.execute(
+        "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
+        (json.dumps(props), pawn_id),
+    )
+
+    uniques = ("RecyclerDUMMY_UniqueCutteray2", "Kindjal_Unique_Blood_01_recipe")
+    tech_changed, recipe_changed = save.unlock_blueprints(
+        1, uniques, 5, quality_level=0, group_keys=("DA_GRP_Mentat",)
+    )
+    assert (tech_changed, recipe_changed) == (3, 2)
+    assert save.dirty
+    save.save()
+    save.close()
+
+    reopened = DuneSave.open(source)
+    assert reopened.unlock_blueprints(
+        1, uniques, 5, quality_level=0, group_keys=("DA_GRP_Mentat",)
+    ) == (0, 0)
+    assert not reopened.dirty
+
+    # Updating uses modifies m_NumberOfRecipeUses without duplicating entries
+    assert reopened.unlock_blueprints(1, uniques, 12, quality_level=0) == (0, 2)
+    # Unlocking the same augmentation recipe at different grades keeps both grade rows
+    assert reopened.unlock_blueprints(1, ("T6_Augment_Acuracy1_Recipe",), 3, quality_level=1) == (
+        1,
+        1,
+    )
+    assert reopened.unlock_blueprints(1, ("T6_Augment_Acuracy1_Recipe",), 7, quality_level=5) == (
+        0,
+        1,
+    )
+    reopened.save()
+    reopened.close()
+
+    verify = DuneSave.open(source)
+    states = verify.research_states(1)
+    assert states["RCP_RecyclerDUMMY_UniqueCutteray2"] == "Purchased"
+    assert states["RCP_Kindjal_Unique_Blood_01_recipe"] == "Purchased"
+    assert states["DA_GRP_Mentat"] == "Purchased"
+    assert states["RCP_T6_Augment_Acuracy1_Recipe"] == "Purchased"
+    pawn_id = verify._player_actor_ids(1)["pawn"]
+    recipes = verify._actor_documents(pawn_id)["properties"][
+        "CraftingRecipesLibraryActorComponent"
+    ]["m_KnownItemRecipes"]
+    by_key = {(r["BaseRecipeId"]["Name"], r["m_QualityLevel"]): r for r in recipes}
+    assert by_key[("RecyclerDUMMY_UniqueCutteray2", 0)]["m_NumberOfRecipeUses"] == 12
+    assert by_key[("RecyclerDUMMY_UniqueCutteray2", 0)]["m_bIsLimitedUseRecipe"] is True
+    assert by_key[("RecyclerDUMMY_UniqueCutteray2", 0)]["m_Source"] == "SchematicPickup"
+    assert by_key[("T6_Augment_Acuracy1_Recipe", 1)]["m_NumberOfRecipeUses"] == 3
+    assert by_key[("T6_Augment_Acuracy1_Recipe", 5)]["m_NumberOfRecipeUses"] == 7
+    verify.close()
+
+
+def test_unlock_blueprints_rejects_invalid_inputs(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    for bad_uses in (0, -1, True, MAX_BLUEPRINT_USES + 1):
+        with pytest.raises(StatError):
+            save.unlock_blueprints(1, ("RecyclerDUMMY_UniqueCutteray2",), bad_uses)
+    for bad_grade in (-1, 6, True):
+        with pytest.raises(StatError):
+            save.unlock_blueprints(
+                1, ("T6_Augment_Acuracy1_Recipe",), 1, quality_level=bad_grade
+            )
+    with pytest.raises(StatError):
+        save.unlock_blueprints(1, ("  ", ""), 1)
+    save.close()

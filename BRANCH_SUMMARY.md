@@ -4,6 +4,10 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 
 ## New Features
 
+- **Uniques & Augmentations Blueprints** ([`blueprint_catalog.json`](src/dune_save_editor/data/blueprint_catalog.json), [`research.py`](src/dune_save_editor/research.py), [`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`build_blueprint_catalog.py`](tools/build_blueprint_catalog.py)):
+  - Added bundled `blueprint_catalog.json` (456 Unique recipes + 5 class armor set groups extracted from `pakchunk0-Windows.{utoc,ucas}`, plus 160 playable Augmentation recipes derived from `item_catalog.json` and `augment_catalog.json`) and `BlueprintCatalog` / `load_blueprint_catalog()`.
+  - Added `DuneSave.unlock_blueprints()` to unhide `RCP_<recipe_id>` (and optional `DA_GRP_*`) entries in `m_TechKnowledgeData` as `"Purchased"` and add/update limited-use entries in `CraftingRecipesLibraryActorComponent.m_KnownItemRecipes` (`m_bIsLimitedUseRecipe = true`, configurable `m_NumberOfRecipeUses`, and `m_QualityLevel`).
+  - Added **Blueprints learned (uses)** (`1–9,999`), **Augment grade** (`1–5`), **Unhide All Uniques Blueprints**, and **Unhide All Augmentations Blueprints** controls to the Research tab.
 - **Character Level, Skill Points & Solo Rename Sync** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
   - Added `CharacterProgression`, `DuneSave.character_progression()`, and `DuneSave.update_character_progression()` to read and edit `TotalXPEarned`, `TotalSkillPoints`, `UnspentSkillPoints`, and `KeystoneBonusSkillPoints` in `fgl_entities` (`FLevelComponent`).
   - Updated `DuneSave.rename_player()`, `update_character_progression()`, and `DuneSave.save()` to atomically sync sibling `SOLO/CharacterData.json` and `SOLO/Level.json` (with backups in `Save Editor Backups/`).
@@ -40,4 +44,4 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 ## Tests & Verification
 
 - Added unit and integration tests in [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **74 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
+- Verified **77 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.

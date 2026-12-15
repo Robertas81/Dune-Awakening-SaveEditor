@@ -35,6 +35,8 @@ MAX_VIRTUAL_CURRENCY = MAX_HOUSE_SCRIP
 _WALLET_TABLE = "player_virtual_currency_balances"
 # EInventoryType::ContractsInventory in the game binary.
 CONTRACTS_INVENTORY_TYPE = 29
+MAX_BLUEPRINT_USES = 9999
+MAX_BLUEPRINT_QUALITY = 5
 
 
 class SaveError(RuntimeError):
@@ -1247,6 +1249,144 @@ class DuneSave:
             if changed or buildings_added:
                 self.dirty = True
         return changed
+
+    def unlock_blueprints(
+        self,
+        player_row_id: int,
+        recipe_ids: list[str] | tuple[str, ...],
+        uses: int,
+        *,
+        quality_level: int = 0,
+        group_keys: list[str] | tuple[str, ...] = (),
+    ) -> tuple[int, int]:
+        """Unhide blueprints in TechKnowledge and learn their recipes with ``uses`` count.
+
+        Returns ``(tech_entries_changed, recipe_entries_changed)``.
+        """
+        if isinstance(uses, bool) or not isinstance(uses, int):
+            raise StatError("Blueprints learned count must be a whole number")
+        if not 1 <= uses <= MAX_BLUEPRINT_USES:
+            raise StatError(
+                f"Blueprints learned count must be between 1 and {MAX_BLUEPRINT_USES:,}"
+            )
+        if isinstance(quality_level, bool) or not isinstance(quality_level, int):
+            raise StatError("Blueprint grade must be a whole number")
+        if not 0 <= quality_level <= MAX_BLUEPRINT_QUALITY:
+            raise StatError(f"Blueprint grade must be between 0 and {MAX_BLUEPRINT_QUALITY}")
+
+        cleaned_recipes: list[str] = []
+        seen_recipes: set[str] = set()
+        for raw_id in recipe_ids:
+            recipe_id = raw_id.strip()
+            if not recipe_id:
+                continue
+            folded = recipe_id.casefold()
+            if folded not in seen_recipes:
+                seen_recipes.add(folded)
+                cleaned_recipes.append(recipe_id)
+        if not cleaned_recipes:
+            raise StatError("Select at least one blueprint to unlock")
+
+        cleaned_groups: list[str] = []
+        seen_groups: set[str] = set()
+        for raw_key in group_keys:
+            group_key = raw_key.strip()
+            if not group_key:
+                continue
+            folded = group_key.casefold()
+            if folded not in seen_groups:
+                seen_groups.add(folded)
+                cleaned_groups.append(group_key)
+
+        pawn_id = self._player_actor_ids(player_row_id)["pawn"]
+        properties = self._actor_documents(pawn_id)["properties"]
+        entries = self._research_entries(properties)
+        known_tk = {
+            str(entry["ItemKey"]).casefold(): entry
+            for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("ItemKey"), str)
+        }
+
+        crafting = properties.get("CraftingRecipesLibraryActorComponent")
+        if crafting is None:
+            crafting = {}
+            properties["CraftingRecipesLibraryActorComponent"] = crafting
+        elif not isinstance(crafting, dict):
+            raise StatError("Crafting recipe component has an unsupported structure")
+
+        recipes = crafting.get("m_KnownItemRecipes")
+        if recipes is None:
+            recipes = []
+            crafting["m_KnownItemRecipes"] = recipes
+        elif not isinstance(recipes, list):
+            raise StatError("Crafting known-recipes list has an unsupported structure")
+
+        known_recipes: dict[tuple[str, int], dict[str, Any]] = {}
+        for item in recipes:
+            if not isinstance(item, dict):
+                continue
+            base = item.get("BaseRecipeId")
+            name = base.get("Name") if isinstance(base, dict) else None
+            if not isinstance(name, str) or not name:
+                continue
+            raw_quality = item.get("m_QualityLevel", 0)
+            entry_quality = (
+                int(raw_quality)
+                if isinstance(raw_quality, int) and not isinstance(raw_quality, bool)
+                else 0
+            )
+            known_recipes[(name.casefold(), entry_quality)] = item
+
+        tech_changed = 0
+        for tk_key in (*(f"RCP_{rid}" for rid in cleaned_recipes), *cleaned_groups):
+            existing = known_tk.get(tk_key.casefold())
+            if existing is None:
+                new_entry = {
+                    "ItemKey": tk_key,
+                    "UnlockedState": "Purchased",
+                    "bIsNewEntry": False,
+                }
+                entries.append(new_entry)
+                known_tk[tk_key.casefold()] = new_entry
+                tech_changed += 1
+            elif existing.get("UnlockedState") != "Purchased":
+                existing["UnlockedState"] = "Purchased"
+                tech_changed += 1
+
+        recipe_changed = 0
+        for recipe_id in cleaned_recipes:
+            key = (recipe_id.casefold(), quality_level)
+            existing_recipe = known_recipes.get(key)
+            if existing_recipe is None:
+                new_recipe = {
+                    "BaseRecipeId": {"Name": recipe_id},
+                    "m_QualityLevel": quality_level,
+                    "m_bIsNew": False,
+                    "m_NumberOfRecipeUses": uses,
+                    "m_bIsLimitedUseRecipe": True,
+                    "m_Source": "SchematicPickup",
+                }
+                recipes.append(new_recipe)
+                known_recipes[key] = new_recipe
+                recipe_changed += 1
+            elif (
+                existing_recipe.get("m_NumberOfRecipeUses") != uses
+                or existing_recipe.get("m_bIsLimitedUseRecipe") is not True
+            ):
+                existing_recipe["m_NumberOfRecipeUses"] = uses
+                existing_recipe["m_bIsLimitedUseRecipe"] = True
+                if not existing_recipe.get("m_Source"):
+                    existing_recipe["m_Source"] = "SchematicPickup"
+                recipe_changed += 1
+
+        if tech_changed or recipe_changed:
+            with self._db:
+                self._db.execute(
+                    "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
+                    (json.dumps(properties, separators=(",", ":")), pawn_id),
+                )
+            self.dirty = True
+        return tech_changed, recipe_changed
 
     def character_overview(self, player_row_id: int) -> dict[str, str]:
         """Read-only facts about the character; entries missing from older saves are skipped."""

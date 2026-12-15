@@ -28,9 +28,17 @@ from dune_save_editor.research import (
     RESEARCH_CATEGORIES,
     TIER_LABELS,
     ResearchNode,
+    load_blueprint_catalog,
     load_research_catalog,
 )
-from dune_save_editor.save_file import DuneSave, Inventory, InventoryItem, JourneyState, SaveError
+from dune_save_editor.save_file import (
+    MAX_BLUEPRINT_USES,
+    DuneSave,
+    Inventory,
+    InventoryItem,
+    JourneyState,
+    SaveError,
+)
 from dune_save_editor.save_locations import detect_save_locations
 from dune_save_editor.specialization import load_specialization_catalog, total_bonuses
 from dune_save_editor.stats import (
@@ -194,6 +202,7 @@ class SaveEditorApp:
         self.augment_catalog = load_augment_catalog()
         self.specialization_catalog = load_specialization_catalog()
         self.research_catalog = load_research_catalog()
+        self.blueprint_catalog = load_blueprint_catalog()
         self.catalog_grade = tk.StringVar(value=ALL_GRADES)
         self.inventory_category = tk.StringVar(value=ALL_CATEGORIES)
         self.inventory_grade = tk.StringVar(value=ALL_GRADES)
@@ -1142,7 +1151,8 @@ class SaveEditorApp:
             text=(
                 "The Research tree: every schematic, building and set you can research with Intel "
                 "Points. Unlocking adds it to your research as already purchased and does not "
-                "spend Intel Points. Items found as unique drops are not part of this tree."
+                "spend Intel Points. Unique and Augmentation blueprints can also be unhidden "
+                "and learned below."
             ),
             style="Intro.TLabel",
             wraplength=950,
@@ -1171,6 +1181,62 @@ class SaveEditorApp:
             )
             box.pack(side=tk.LEFT, padx=(0, 6))
             box.bind("<<ComboboxSelected>>", lambda _event: self._populate_research())
+
+        blueprints = ttk.Labelframe(parent, text="Uniques & Augmentations blueprints", padding=8)
+        blueprints.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        ttk.Label(blueprints, text="Blueprints learned (uses):").pack(side=tk.LEFT)
+        self.blueprint_uses_var = tk.StringVar(value="1")
+        self.blueprint_uses_spinbox = ttk.Spinbox(
+            blueprints,
+            from_=1,
+            to=MAX_BLUEPRINT_USES,
+            textvariable=self.blueprint_uses_var,
+            width=7,
+        )
+        self.blueprint_uses_spinbox.pack(side=tk.LEFT, padx=(6, 12))
+        tip(
+            self.blueprint_uses_spinbox,
+            f"How many learned crafting uses to grant per blueprint (1 to {MAX_BLUEPRINT_USES:,}).",
+        )
+        ttk.Label(blueprints, text="Augment grade:").pack(side=tk.LEFT)
+        self.augment_blueprint_grade_var = tk.StringVar(value="1")
+        self.augment_blueprint_grade_box = ttk.Combobox(
+            blueprints,
+            textvariable=self.augment_blueprint_grade_var,
+            values=("1", "2", "3", "4", "5"),
+            state="readonly",
+            width=3,
+        )
+        self.augment_blueprint_grade_box.pack(side=tk.LEFT, padx=(6, 12))
+        tip(
+            self.augment_blueprint_grade_box,
+            "Grade (1-5) for Augmentation blueprints. Regular Uniques always use grade 0.",
+        )
+        self.unlock_uniques_button = ttk.Button(
+            blueprints,
+            text="Unhide All Uniques Blueprints",
+            command=self.unlock_unique_blueprints,
+            state=tk.DISABLED,
+        )
+        self.unlock_uniques_button.pack(side=tk.LEFT)
+        tip(
+            self.unlock_uniques_button,
+            f"Unhides and learns all {len(self.blueprint_catalog.uniques):,} Unique blueprints "
+            "with the selected use count.",
+        )
+        self.unlock_augments_button = ttk.Button(
+            blueprints,
+            text="Unhide All Augmentations Blueprints",
+            command=self.unlock_augment_blueprints,
+            state=tk.DISABLED,
+        )
+        self.unlock_augments_button.pack(side=tk.LEFT, padx=(8, 0))
+        tip(
+            self.unlock_augments_button,
+            f"Unhides and learns all {len(self.blueprint_catalog.augmentations):,} Augmentation "
+            "blueprints at the selected grade and use count.",
+        )
+
         actions = ttk.Frame(parent)
         actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
         self.research_count = tk.StringVar()
@@ -1254,13 +1320,17 @@ class SaveEditorApp:
         self._sort_tree(self.research_tree)
 
     def _refresh_research(self) -> None:
-        if self.save and self.player_row_id is not None:
+        has_player = bool(self.save and self.player_row_id is not None)
+        if has_player and self.save is not None and self.player_row_id is not None:
             try:
                 self.research_state = self.save.research_states(self.player_row_id)
             except SaveError:
                 self.research_state = {}
         else:
             self.research_state = {}
+        button_state = tk.NORMAL if has_player else tk.DISABLED
+        self.unlock_uniques_button.configure(state=button_state)
+        self.unlock_augments_button.configure(state=button_state)
         self._populate_research()
 
     def _unlock_research(self, nodes: list[ResearchNode]) -> None:
@@ -1273,7 +1343,94 @@ class SaveEditorApp:
             messagebox.showerror("Could not unlock research", str(exc))
             return
         self._refresh_research()
+        if changed:
+            self._populate_overview()
+        self._refresh_save_state()
         self.status_text.set(f"Unlocked {changed} research entries (not saved yet)")
+
+    def _parse_blueprint_uses(self) -> int | None:
+        raw = self.blueprint_uses_var.get().strip()
+        try:
+            value = int(raw)
+        except ValueError:
+            messagebox.showerror(
+                "Invalid blueprint count",
+                f"Enter a whole number between 1 and {MAX_BLUEPRINT_USES:,}.",
+            )
+            return None
+        if not 1 <= value <= MAX_BLUEPRINT_USES:
+            messagebox.showerror(
+                "Invalid blueprint count",
+                f"Blueprints learned count must be between 1 and {MAX_BLUEPRINT_USES:,}.",
+            )
+            return None
+        return value
+
+    def _unlock_blueprint_set(
+        self,
+        label: str,
+        recipe_ids: tuple[str, ...],
+        *,
+        quality_level: int = 0,
+        group_keys: tuple[str, ...] = (),
+    ) -> None:
+        if not self.save or self.player_row_id is None:
+            return
+        uses = self._parse_blueprint_uses()
+        if uses is None:
+            return
+        grade_note = f" at grade {quality_level}" if quality_level else ""
+        if not messagebox.askyesno(
+            f"Unhide all {label} blueprints?",
+            f"Unhide all {len(recipe_ids):,} {label} blueprints and set "
+            f"{uses:,} learned use(s){grade_note} each?\n\n"
+            "Save afterwards to write this change to disk.",
+        ):
+            return
+        try:
+            tech_changed, recipe_changed = self.save.unlock_blueprints(
+                self.player_row_id,
+                recipe_ids,
+                uses,
+                quality_level=quality_level,
+                group_keys=group_keys,
+            )
+        except SaveError as exc:
+            messagebox.showerror(f"Could not unlock {label} blueprints", str(exc))
+            return
+        self._refresh_research()
+        self._populate_overview()
+        self._refresh_save_state()
+        if tech_changed or recipe_changed:
+            self.status_text.set(
+                f"Unhid {tech_changed:,} TechKnowledge entries and updated {recipe_changed:,} "
+                f"{label} blueprint recipes to {uses:,} use(s) (not saved yet)"
+            )
+        else:
+            self.status_text.set(
+                f"All {len(recipe_ids):,} {label} blueprints already have {uses:,} use(s)"
+            )
+
+    def unlock_unique_blueprints(self) -> None:
+        self._unlock_blueprint_set(
+            "Unique",
+            self.blueprint_catalog.uniques,
+            quality_level=0,
+            group_keys=self.blueprint_catalog.unique_groups,
+        )
+
+    def unlock_augment_blueprints(self) -> None:
+        raw_grade = self.augment_blueprint_grade_var.get().strip()
+        try:
+            grade = int(raw_grade)
+        except ValueError:
+            grade = 1
+        grade = max(1, min(5, grade))
+        self._unlock_blueprint_set(
+            "Augmentation",
+            self.blueprint_catalog.augmentations,
+            quality_level=grade,
+        )
 
     def unlock_selected_research(self) -> None:
         nodes = [self.research_rows[row] for row in self.research_tree.selection()]

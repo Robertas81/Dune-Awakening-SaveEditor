@@ -21,7 +21,8 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 | **Older / partial saves** | Could crash if perk, research, or building tables were missing, or on SQLite < 3.45 | Explicit SQLite `jsonb()` check + graceful fallbacks for missing optional tables/components |
 | **Mods & Loadouts** | `KeyError` when writing gear with unlisted augment IDs | Preserves existing `AppliedAugmentRollData` for unlisted augments without crashing |
 | **Dirty state & UI polish** | No-op faction/research edits marked save dirty; closing `ModsDialog` broke wheel scroll; un-debounced searches | Accurate `dirty` tracking, root-level `ScrollFrame` wheel dispatcher, debounced inventory/research search, cached quest states |
-| **Test suite** | 62 baseline tests | **74 passing tests** (+12 new feature & regression tests) |
+| **Research & Blueprints** | Regular Research tree only (`research_catalog.json`) | **Added Unhide All Uniques Blueprints (456) & Augmentations Blueprints (160)** with configurable **Blueprints learned (uses)** (`1–9,999`) and **Augment grade** (`1–5`), updating both `m_TechKnowledgeData` and `m_KnownItemRecipes` |
+| **Test suite** | 62 baseline tests | **77 passing tests** (+15 new feature & regression tests) |
 
 ## What you can edit
 
@@ -30,7 +31,7 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 - **Specializations & Level:** XP and level for all five tracks, a perk overview with bonus totals, and perk unlocking.
 - **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.
 - **Quests:** browse every quest, finish single objectives, or complete all unfinished objectives at once (plus clear active accepted Contracts).
-- **Research:** unlock schematics, buildings and sets from the research tree, sorted by tier.
+- **Research:** unlock schematics, buildings and sets from the research tree, sorted by tier, plus unhide and learn all 456 Unique blueprints and 160 Augmentation blueprints with a chosen learned-use count and Augment grade.
 
 ## How to use
 
@@ -51,7 +52,7 @@ Changes stay in memory until you save. The editor refuses to overwrite a save th
 
 - Inventory filters by category and grade; select several stacks to change quantities in bulk.
 - **Mods & Loadouts** (weapons/armor) writes mods in the same layout the game uses, but edited gear is untested in game. Save presets are stored in `~/.dune_save_editor_loadouts.json`.
-- **Specializations** can unlock perks (no skill-point cost) and **Research** can unlock schematics (no Intel cost); both only change the save in memory until you save.
+- **Specializations** can unlock perks (no skill-point cost) and **Research** can unlock schematics (no Intel cost) as well as unhide all Unique and Augmentation blueprints with configurable use counts; both only change the save in memory until you save.
 - **Backups...** restores any backup made when you saved.
 - **Solari & House Scrip:** both virtual currency balances can be edited on the **Factions** tab.
 - **Complete All Quests:** marks every unfinished leaf objective as completed in memory while leaving parent questlines and reward delivery to the game.
