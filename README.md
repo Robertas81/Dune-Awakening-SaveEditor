@@ -4,6 +4,23 @@
 
 Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, so always test on a copy.
 
+## Highlights: Changes vs Upstream `main`
+
+> [!IMPORTANT]
+> This fork builds on [NottyNo/Dune-Awakening-SaveEditor](https://github.com/NottyNo/Dune-Awakening-SaveEditor) (`main` @ `eee324c`, Alpha 5).
+> View the [full diff against upstream `main`](https://github.com/NottyNo/Dune-Awakening-SaveEditor/compare/main...Robertas81:Dune-Awakening-SaveEditor:main) or read [BRANCH_SUMMARY.md](BRANCH_SUMMARY.md) for module-level details.
+
+| Area | Upstream `main` (`1.0.0a5`) | This Fork |
+|---|---|---|
+| **Solari currency** | Only House Scrip (`currency_id = 1`) editable | **Added Solari (`currency_id = 0`) editing** alongside House Scrip on the **Factions** tab |
+| **Quest completion** | Finish one objective at a time | **Added Complete All Quests button** to finish all unfinished leaf objectives at once (grouped by `reset_group`, leaving parent questlines and rewards to the game) |
+| **Spawned item stats** | Copies raw `stats` from an existing item (cloning damage & installed mods) | **Starts clean** (`fresh_item_stats()`): full durability, stripped `FAugmentedItemStats`, preserving extra custom fields |
+| **Backup restore** | Returned non-existent safety path; error path still reported `"Restored ..."` | Returns actual `backup-prerestore-<mtime>` path and aborts cleanly on `OSError` |
+| **Older / partial saves** | Could crash if perk, research, or building tables were missing, or on SQLite < 3.45 | Explicit SQLite `jsonb()` check + graceful fallbacks for missing optional tables/components |
+| **Mods & Loadouts** | `KeyError` when writing gear with unlisted augment IDs | Preserves existing `AppliedAugmentRollData` for unlisted augments without crashing |
+| **Dirty state & UI polish** | No-op faction/research edits marked save dirty; closing `ModsDialog` broke wheel scroll; un-debounced searches | Accurate `dirty` tracking, root-level `ScrollFrame` wheel dispatcher, debounced inventory/research search, cached quest states |
+| **Test suite** | 62 baseline tests | **69 passing tests** (+7 new feature & regression tests) |
+
 ## What you can edit
 
 - **Inventories:** add, remove, or change items in your backpack and owned vehicles, including Grade 1-5 gear. Filter by category and grade, edit several stacks at once, and attach mods with saved loadout presets.
@@ -41,21 +58,6 @@ Changes stay in memory until you save. The editor refuses to overwrite a save th
 - Quest rewards are shown for reference. The game delivers them, the editor does not.
 - Player level and faction rank come from specialization XP and reputation, so edit those.
 - The editor tells you when a newer release is available.
-
-## Changes in This Fork
-
-### New Features
-- **Solari editing:** edit your Solari balance (`currency_id = 0`) alongside House Scrip (`currency_id = 1`) in the **Currency** section of the **Factions** tab.
-- **Complete All Quests:** bulk-complete all unfinished quest objectives from the **Quests** tab with confirmation and automatic per-reset-group handling.
-
-### Bug Fixes & Reliability Improvements
-- Spawned items no longer inherit durability damage or installed mods from existing items in the save.
-- Fixed backup restore safety-copy path tracking and error handling so failed restores do not report success.
-- Added explicit SQLite `jsonb()` version validation and graceful handling for saves missing optional perk, research, or building-progression tables.
-- Preserved existing roll data for unlisted augments when editing mods (**Mods & Loadouts**), preventing crashes on unknown mod IDs.
-- Fixed false unsaved-change flags on no-op faction/research updates, fixed mouse-wheel scroll bindings after closing modal dialogs, debounced inventory/research search, and cached quest states for faster selection.
-
-See [BRANCH_SUMMARY.md](BRANCH_SUMMARY.md) for the full module-by-module summary.
 
 ## Patch Notes
 
