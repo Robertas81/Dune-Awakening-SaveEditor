@@ -33,6 +33,8 @@ HOUSE_SCRIP_CURRENCY_ID = 1
 MAX_HOUSE_SCRIP = 2_147_483_647
 MAX_VIRTUAL_CURRENCY = MAX_HOUSE_SCRIP
 _WALLET_TABLE = "player_virtual_currency_balances"
+# EInventoryType::ContractsInventory in the game binary.
+CONTRACTS_INVENTORY_TYPE = 29
 
 
 class SaveError(RuntimeError):
@@ -128,6 +130,14 @@ class JourneyState:
     revealed: bool
     reward_blocked: bool
     has_pending_reward: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveContract:
+    item_id: int
+    inventory_id: int
+    contract_name: str
+    contract_uid: int | None
 
 
 def unpack_save(packed: bytes) -> tuple[int, bytes]:
@@ -748,6 +758,94 @@ class DuneSave:
             )
         self.dirty = True
         return len(completed), len(revealed)
+
+    def active_contracts(self, player_row_id: int) -> list[ActiveContract]:
+        """Return accepted ContractItem entries from the player's contracts inventory."""
+        rows = self._db.execute(
+            """
+            SELECT i.id, i.inventory_id, json(i.stats)
+            FROM player_state AS ps
+            JOIN inventories AS inv
+              ON inv.actor_id IN (ps.player_pawn_id, ps.player_controller_id)
+            JOIN items AS i
+              ON i.inventory_id = inv.id
+            WHERE ps.id = ?
+              AND inv.inventory_type = ?
+              AND i.template_id = 'ContractItem'
+            ORDER BY i.position_index, i.id
+            """,
+            (player_row_id, CONTRACTS_INVENTORY_TYPE),
+        ).fetchall()
+        contracts: list[ActiveContract] = []
+        for item_id, inventory_id, raw_stats in rows:
+            name = "ContractItem"
+            uid: int | None = None
+            try:
+                payload = json.loads(raw_stats) if raw_stats else {}
+                stats_entry = payload.get("FContractItemStats")
+                details = (
+                    stats_entry[1]
+                    if isinstance(stats_entry, list)
+                    and len(stats_entry) > 1
+                    and isinstance(stats_entry[1], dict)
+                    else {}
+                )
+                contract_name = details.get("ContractName")
+                if isinstance(contract_name, dict):
+                    raw_name = contract_name.get("Name")
+                    if isinstance(raw_name, str) and raw_name.strip():
+                        name = raw_name.strip()
+                raw_uid = details.get("ContractUid")
+                if isinstance(raw_uid, int) and not isinstance(raw_uid, bool):
+                    uid = raw_uid
+            except (TypeError, ValueError, json.JSONDecodeError):
+                pass
+            contracts.append(
+                ActiveContract(
+                    item_id=int(item_id),
+                    inventory_id=int(inventory_id),
+                    contract_name=name,
+                    contract_uid=uid,
+                )
+            )
+        return contracts
+
+    def clear_active_contracts(
+        self,
+        player_row_id: int,
+        item_ids: list[int] | tuple[int, ...] | None = None,
+    ) -> int:
+        """Delete active ContractItem rows and clear the tracked contract UID."""
+        contracts = self.active_contracts(player_row_id)
+        if item_ids is not None:
+            allowed = set(item_ids)
+            contracts = [contract for contract in contracts if contract.item_id in allowed]
+        if not contracts:
+            return 0
+
+        pawn_id = self._player_actor_ids(player_row_id)["pawn"]
+        properties = self._actor_documents(pawn_id)["properties"]
+        coordinator = properties.get("ContractsCoordinatorComponent")
+        clear_tracked = (
+            isinstance(coordinator, dict)
+            and isinstance(coordinator.get("m_TrackedContractItemUid"), str)
+            and coordinator["m_TrackedContractItemUid"] != "!!itm#0"
+        )
+        if clear_tracked:
+            coordinator["m_TrackedContractItemUid"] = "!!itm#0"
+
+        with self._db:
+            self._db.executemany(
+                "DELETE FROM items WHERE id = ?",
+                ((contract.item_id,) for contract in contracts),
+            )
+            if clear_tracked:
+                self._db.execute(
+                    "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
+                    (json.dumps(properties, separators=(",", ":")), pawn_id),
+                )
+        self.dirty = True
+        return len(contracts)
 
     @staticmethod
     def _vehicle_name(actor_class: str, actor_name: str) -> str:

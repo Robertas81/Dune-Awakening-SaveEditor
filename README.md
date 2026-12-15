@@ -13,13 +13,13 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 | Area | Upstream `main` (`1.0.0a5`) | This Fork |
 |---|---|---|
 | **Solari currency** | Only House Scrip (`currency_id = 1`) editable | **Added Solari (`currency_id = 0`) editing** alongside House Scrip on the **Factions** tab |
-| **Quest completion** | Finish one objective at a time | **Added Complete All Quests button** to finish all unfinished leaf objectives at once (grouped by `reset_group`, leaving parent questlines and rewards to the game) |
+| **Quest completion** | Finish one objective at a time | **Added Complete All Quests & Clear Active Contracts** to finish all unfinished Journey objectives at once or clear accepted `ContractItem` entries (`inventory_type = 29`) |
 | **Spawned item stats** | Copies raw `stats` from an existing item (cloning damage & installed mods) | **Starts clean** (`fresh_item_stats()`): full durability, stripped `FAugmentedItemStats`, preserving extra custom fields |
 | **Backup restore** | Returned non-existent safety path; error path still reported `"Restored ..."` | Returns actual `backup-prerestore-<mtime>` path and aborts cleanly on `OSError` |
 | **Older / partial saves** | Could crash if perk, research, or building tables were missing, or on SQLite < 3.45 | Explicit SQLite `jsonb()` check + graceful fallbacks for missing optional tables/components |
 | **Mods & Loadouts** | `KeyError` when writing gear with unlisted augment IDs | Preserves existing `AppliedAugmentRollData` for unlisted augments without crashing |
 | **Dirty state & UI polish** | No-op faction/research edits marked save dirty; closing `ModsDialog` broke wheel scroll; un-debounced searches | Accurate `dirty` tracking, root-level `ScrollFrame` wheel dispatcher, debounced inventory/research search, cached quest states |
-| **Test suite** | 62 baseline tests | **69 passing tests** (+7 new feature & regression tests) |
+| **Test suite** | 62 baseline tests | **70 passing tests** (+8 new feature & regression tests) |
 
 ## What you can edit
 
@@ -27,7 +27,7 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 - **Character Statistics:** character name, health, Intel Points, hydration, heat, spice, and more, plus a save overview.
 - **Specializations & Level:** XP and level for all five tracks, a perk overview with bonus totals, and perk unlocking.
 - **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.
-- **Quests:** browse every quest, finish single objectives, or complete all unfinished objectives at once.
+- **Quests:** browse every quest, finish single objectives, or complete all unfinished objectives at once (plus clear active accepted Contracts).
 - **Research:** unlock schematics, buildings and sets from the research tree, sorted by tier.
 
 ## How to use
@@ -53,6 +53,7 @@ Changes stay in memory until you save. The editor refuses to overwrite a save th
 - **Backups...** restores any backup made when you saved.
 - **Solari & House Scrip:** both virtual currency balances can be edited on the **Factions** tab.
 - **Complete All Quests:** marks every unfinished leaf objective as completed in memory while leaving parent questlines and reward delivery to the game.
+- **Clear Active Contracts:** removes accepted `ContractItem` entries from your active contracts inventory (`inventory_type = 29`) and resets the tracked contract reference (`m_TrackedContractItemUid`) rather than marking contracts finished with rewards.
 - **Clean spawned items:** newly added items start at full durability with no copied mods even when damaged or modded copies of the same item already exist in the save.
 - Items are added to the game's inventory as-is; there is no check that an item works in game.
 - Quest rewards are shown for reference. The game delivers them, the editor does not.

@@ -526,3 +526,53 @@ def test_update_faction_reputations_noop_does_not_mark_dirty(tmp_path):
 
     assert not save.dirty
     save.close()
+
+
+def test_active_contracts_list_and_clear_resets_tracked_uid(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "cleared_contracts.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    save._db.executescript(
+        """
+        INSERT INTO inventories (id, actor_id, inventory_type, max_item_count)
+            VALUES (29, 11, 29, -1);
+        INSERT INTO items (
+            id, inventory_id, stack_size, position_index, template_id, stats, quality_level
+        ) VALUES
+            (901, 29, 1, 0, 'ContractItem',
+             '{"FContractItemStats":[[],{"ContractUid":54,"ContractName":{"Name":"Zantara"}}]}',
+             0),
+            (902, 29, 1, 1, 'ContractItem',
+             '{"FContractItemStats":[[],{"ContractUid":64,"ContractName":{"Name":"Bouncer"}}]}',
+             0);
+        UPDATE actors
+        SET properties = jsonb(json_set(
+            json(properties),
+            '$.ContractsCoordinatorComponent',
+            json('{"m_TrackedContractItemUid":"!!itm#901","m_ContractUpgradeIndex":1}')
+        ))
+        WHERE id = 11;
+        """
+    )
+
+    contracts = save.active_contracts(1)
+    assert [(c.item_id, c.contract_name, c.contract_uid) for c in contracts] == [
+        (901, "Zantara", 54),
+        (902, "Bouncer", 64),
+    ]
+    assert save.clear_active_contracts(1) == 2
+    assert save.dirty
+    assert save.active_contracts(1) == []
+    assert [item.item_id for item in save.inventory_items(20)] == [900]
+    tracked = save._actor_documents(11)["properties"]["ContractsCoordinatorComponent"]
+    assert tracked["m_TrackedContractItemUid"] == "!!itm#0"
+
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    assert reopened.active_contracts(1) == []
+    assert reopened.clear_active_contracts(1) == 0
+    assert not reopened.dirty
+    reopened.close()

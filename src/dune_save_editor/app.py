@@ -1338,6 +1338,18 @@ class SaveEditorApp:
             "Marks every unfinished quest objective as completed in memory. "
             "Parent questlines are left to the game to close. Save to write the change.",
         )
+        self.clear_contracts_button = ttk.Button(
+            quest_actions,
+            text="Clear Active Contracts",
+            command=self._clear_active_contracts,
+            state=tk.DISABLED,
+        )
+        self.clear_contracts_button.pack(side=tk.LEFT, padx=(8, 0))
+        tip(
+            self.clear_contracts_button,
+            "Removes accepted Contract items from your active contracts inventory "
+            "(type 29) and clears the tracked contract reference. Save to write the change.",
+        )
 
         tree_container = ttk.Frame(list_frame)
         tree_container.pack(fill=tk.BOTH, expand=True)
@@ -1512,6 +1524,17 @@ class SaveEditorApp:
         self.complete_all_quests_button.configure(
             state=tk.NORMAL if has_unfinished else tk.DISABLED
         )
+        contracts = (
+            self.save.active_contracts(self.player_row_id)
+            if self.save and self.player_row_id is not None
+            else []
+        )
+        self.clear_contracts_button.configure(
+            text=f"Clear Active Contracts ({len(contracts)})"
+            if contracts
+            else "Clear Active Contracts",
+            state=tk.NORMAL if contracts else tk.DISABLED,
+        )
         self._sort_tree(self.quest_tree)
 
     def _sort_tree(self, tree: ttk.Treeview, column: str | None = None) -> None:
@@ -1684,6 +1707,37 @@ class SaveEditorApp:
         self.status_text.set(
             f"Completed all quests: {total_completed:,} objective(s) completed, "
             f"{total_revealed:,} follow-up node(s) revealed. Save to write the change."
+        )
+
+    def _clear_active_contracts(self) -> None:
+        if not self.save or self.player_row_id is None:
+            return
+        contracts = self.save.active_contracts(self.player_row_id)
+        if not contracts:
+            messagebox.showinfo(
+                "No active contracts", "There are no active contracts in this save."
+            )
+            return
+        preview_names = [f"• {contract.contract_name}" for contract in contracts[:10]]
+        if len(contracts) > 10:
+            preview_names.append(f"… and {len(contracts) - 10} more")
+        listing = "\n".join(preview_names)
+        if not messagebox.askyesno(
+            "Clear active contracts?",
+            f"Remove {len(contracts):,} accepted contract(s) from your active log?\n\n"
+            f"{listing}\n\n"
+            "This abandons/clears them from inventory_type 29 (rather than marking them "
+            "completed with rewards) and stays in memory until you Save.",
+        ):
+            return
+        try:
+            removed = self.save.clear_active_contracts(self.player_row_id)
+        except SaveError as exc:
+            messagebox.showerror("Could not clear active contracts", str(exc))
+            return
+        self._populate_quests()
+        self.status_text.set(
+            f"Cleared {removed:,} active contract(s) in memory. Save to write the change."
         )
 
     def _discard_allowed(self) -> bool:

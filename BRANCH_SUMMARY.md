@@ -8,9 +8,10 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
   - Added `SOLARI_CURRENCY_ID = 0` alongside `HOUSE_SCRIP_CURRENCY_ID = 1` in `player_virtual_currency_balances` (`EVirtualWallet`).
   - Added shared `_virtual_currency()` / `_set_virtual_currency()` helpers and public `DuneSave.solari()` / `DuneSave.set_solari()` methods.
   - Added a **Solari** input field above **House Scrip** in the **Currency** section of the Factions tab, loaded in `_populate_factions()` and saved in `apply_factions()`.
-- **Complete All Quests Button** ([`quests.py`](src/dune_save_editor/quests.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
+- **Complete All Quests & Clear Active Contracts** ([`quests.py`](src/dune_save_editor/quests.py), [`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
   - Added `all_quests_completion_plan()` to group all unfinished leaf quest objectives by `reset_group` while keeping parent questlines untouched for the game to close and excluding already-completed or batch-completed nodes from `reveal_ids`.
   - Added the **Complete All Quests** button and `_complete_all_quests()` handler (with confirmation prompt and dynamic enabled/disabled state) to the Quests tab.
+  - Added `DuneSave.active_contracts()` and `DuneSave.clear_active_contracts()` plus the **Clear Active Contracts** button on the Quests tab to remove active `ContractItem` entries from `inventory_type = 29` and reset `ContractsCoordinatorComponent.m_TrackedContractItemUid`.
 
 ## Bug Fixes & Hardening
 
@@ -34,4 +35,4 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 ## Tests & Verification
 
 - Added unit and integration tests in [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **69 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
+- Verified **70 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
