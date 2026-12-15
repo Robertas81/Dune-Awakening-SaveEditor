@@ -34,10 +34,28 @@ Changes stay in memory until you save. The editor refuses to overwrite a save th
 - **Mods & Loadouts** (weapons/armor) writes mods in the same layout the game uses, but edited gear is untested in game. Save presets are stored in `~/.dune_save_editor_loadouts.json`.
 - **Specializations** can unlock perks (no skill-point cost) and **Research** can unlock schematics (no Intel cost); both only change the save in memory until you save.
 - **Backups...** restores any backup made when you saved.
+- **Solari & House Scrip:** both virtual currency balances can be edited on the **Factions** tab.
+- **Complete All Quests:** marks every unfinished leaf objective as completed in memory while leaving parent questlines and reward delivery to the game.
+- **Clean spawned items:** newly added items start at full durability with no copied mods even when damaged or modded copies of the same item already exist in the save.
 - Items are added to the game's inventory as-is; there is no check that an item works in game.
 - Quest rewards are shown for reference. The game delivers them, the editor does not.
 - Player level and faction rank come from specialization XP and reputation, so edit those.
 - The editor tells you when a newer release is available.
+
+## Changes in This Fork
+
+### New Features
+- **Solari editing:** edit your Solari balance (`currency_id = 0`) alongside House Scrip (`currency_id = 1`) in the **Currency** section of the **Factions** tab.
+- **Complete All Quests:** bulk-complete all unfinished quest objectives from the **Quests** tab with confirmation and automatic per-reset-group handling.
+
+### Bug Fixes & Reliability Improvements
+- Spawned items no longer inherit durability damage or installed mods from existing items in the save.
+- Fixed backup restore safety-copy path tracking and error handling so failed restores do not report success.
+- Added explicit SQLite `jsonb()` version validation and graceful handling for saves missing optional perk, research, or building-progression tables.
+- Preserved existing roll data for unlisted augments when editing mods (**Mods & Loadouts**), preventing crashes on unknown mod IDs.
+- Fixed false unsaved-change flags on no-op faction/research updates, fixed mouse-wheel scroll bindings after closing modal dialogs, debounced inventory/research search, and cached quest states for faster selection.
+
+See [BRANCH_SUMMARY.md](BRANCH_SUMMARY.md) for the full module-by-module summary.
 
 ## Patch Notes
 
