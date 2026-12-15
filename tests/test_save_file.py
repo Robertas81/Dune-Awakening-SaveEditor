@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 
 import pytest
@@ -575,4 +576,128 @@ def test_active_contracts_list_and_clear_resets_tracked_uid(tmp_path):
     assert reopened.active_contracts(1) == []
     assert reopened.clear_active_contracts(1) == 0
     assert not reopened.dirty
+    reopened.close()
+
+
+def test_rename_player_syncs_solo_character_data_on_save(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    solo_dir = tmp_path / "SOLO"
+    solo_dir.mkdir()
+    char_data = solo_dir / "CharacterData.json"
+    char_data.write_text(
+        json.dumps({"Version": 12, "CharacterName": "OldName"}),
+        encoding="utf-8",
+    )
+
+    save = DuneSave.open(source)
+    assert save.rename_player(1, "MuadDib") == "MuadDib"
+    assert json.loads(char_data.read_text(encoding="utf-8"))["CharacterName"] == "OldName"
+    save.save()
+    save.close()
+
+    assert json.loads(char_data.read_text(encoding="utf-8"))["CharacterName"] == "MuadDib"
+    assert list((tmp_path / "Save Editor Backups").glob("CharacterData.json.backup-*"))
+    reopened = DuneSave.open(source)
+    assert reopened.players()[0].character_name == "MuadDib"
+    reopened.close()
+
+
+def test_character_progression_round_trip_and_solo_level_sync(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    solo_dir = tmp_path / "SOLO"
+    solo_dir.mkdir()
+    level_file = solo_dir / "Level.json"
+    level_file.write_text("7", encoding="utf-8")
+
+    save = DuneSave.open(source)
+    assert save.character_progression(1) is None
+
+    save._db.executescript(
+        """
+        CREATE TABLE actor_fgl_entities (
+            actor_id INTEGER NOT NULL,
+            entity_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            PRIMARY KEY (actor_id, entity_id)
+        ) STRICT;
+        CREATE TABLE fgl_entities (
+            entity_id INTEGER PRIMARY KEY,
+            components BLOB NOT NULL
+        ) STRICT;
+        """
+    )
+    components = json.dumps(
+        {
+            "FLevelComponent": [
+                0,
+                {
+                    "ModuleData": {'(TagName="Skills.Ability.CablePull")': {"SkillPointsSpent": 1}},
+                    "TotalXPEarned": 2464,
+                    "TotalSkillPoints": 6,
+                    "UnspentSkillPoints": 5,
+                    "KeystoneBonusSkillPoints": 0,
+                },
+            ]
+        }
+    )
+    save._db.execute(
+        "INSERT INTO actor_fgl_entities VALUES (11, 4140933718472671551, 'DuneCharacter')"
+    )
+    save._db.execute(
+        "INSERT INTO fgl_entities VALUES (4140933718472671551, jsonb(?))",
+        (components,),
+    )
+
+    prog = save.character_progression(1)
+    assert prog is not None
+    assert (
+        prog.total_xp_earned,
+        prog.total_skill_points,
+        prog.unspent_skill_points,
+        prog.keystone_bonus_skill_points,
+        prog.estimated_level,
+    ) == (2464, 6, 5, 0, 7)
+
+    for bad in (-1, True, 2_147_483_648):
+        with pytest.raises(StatError):
+            save.update_character_progression(
+                1,
+                total_xp_earned=bad,
+                total_skill_points=6,
+                unspent_skill_points=5,
+                keystone_bonus_skill_points=0,
+            )
+
+    save.update_character_progression(
+        1,
+        total_xp_earned=500_000,
+        total_skill_points=199,
+        unspent_skill_points=198,
+        keystone_bonus_skill_points=20,
+    )
+    assert save.dirty
+    save.save()
+    save.close()
+
+    assert level_file.read_text(encoding="utf-8") == "200"
+    assert list((tmp_path / "Save Editor Backups").glob("Level.json.backup-*"))
+
+    reopened = DuneSave.open(source)
+    updated = reopened.character_progression(1)
+    assert updated is not None
+    assert (
+        updated.total_xp_earned,
+        updated.total_skill_points,
+        updated.unspent_skill_points,
+        updated.keystone_bonus_skill_points,
+        updated.estimated_level,
+    ) == (500_000, 199, 198, 20, 200)
+    raw_doc = json.loads(
+        reopened._db.execute("SELECT json(components) FROM fgl_entities").fetchone()[0]
+    )
+    assert raw_doc["FLevelComponent"][1]["ModuleData"] == {
+        '(TagName="Skills.Ability.CablePull")': {"SkillPointsSpent": 1}
+    }
     reopened.close()

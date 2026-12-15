@@ -12,6 +12,8 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 
 | Area | Upstream `main` (`1.0.0a5`) | This Fork |
 |---|---|---|
+| **Character level & skill points** | Not editable (specialization tracks only) | **Added Character Level & Skill Points** (`FLevelComponent`: Total XP, Total/Unspent/Keystone Skill Points) on the **Character** tab and syncs `SOLO/Level.json` on Save |
+| **Character rename** | Updated `game.db` only; reverted by `SOLO/CharacterData.json` | Syncs `SOLO/CharacterData.json` on Save (with backup) and applies name changes from **Apply Character Statistics** |
 | **Solari currency** | Only House Scrip (`currency_id = 1`) editable | **Added Solari (`currency_id = 0`) editing** alongside House Scrip on the **Factions** tab |
 | **Quest completion** | Finish one objective at a time | **Added Complete All Quests & Clear Active Contracts** to finish all unfinished Journey objectives at once or clear accepted `ContractItem` entries (`inventory_type = 29`) |
 | **Spawned item stats** | Copies raw `stats` from an existing item (cloning damage & installed mods) | **Starts clean** (`fresh_item_stats()`): full durability, stripped `FAugmentedItemStats`, preserving extra custom fields |
@@ -19,12 +21,12 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 | **Older / partial saves** | Could crash if perk, research, or building tables were missing, or on SQLite < 3.45 | Explicit SQLite `jsonb()` check + graceful fallbacks for missing optional tables/components |
 | **Mods & Loadouts** | `KeyError` when writing gear with unlisted augment IDs | Preserves existing `AppliedAugmentRollData` for unlisted augments without crashing |
 | **Dirty state & UI polish** | No-op faction/research edits marked save dirty; closing `ModsDialog` broke wheel scroll; un-debounced searches | Accurate `dirty` tracking, root-level `ScrollFrame` wheel dispatcher, debounced inventory/research search, cached quest states |
-| **Test suite** | 62 baseline tests | **70 passing tests** (+8 new feature & regression tests) |
+| **Test suite** | 62 baseline tests | **72 passing tests** (+10 new feature & regression tests) |
 
 ## What you can edit
 
 - **Inventories:** add, remove, or change items in your backpack and owned vehicles, including Grade 1-5 gear. Filter by category and grade, edit several stacks at once, and attach mods with saved loadout presets.
-- **Character Statistics:** character name, health, Intel Points, hydration, heat, spice, and more, plus a save overview.
+- **Character Statistics:** character name, character XP & skill points (character level), health, Intel Points, hydration, heat, spice, and more, plus a save overview.
 - **Specializations & Level:** XP and level for all five tracks, a perk overview with bonus totals, and perk unlocking.
 - **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.
 - **Quests:** browse every quest, finish single objectives, or complete all unfinished objectives at once (plus clear active accepted Contracts).
@@ -57,7 +59,7 @@ Changes stay in memory until you save. The editor refuses to overwrite a save th
 - **Clean spawned items:** newly added items start at full durability with no copied mods even when damaged or modded copies of the same item already exist in the save.
 - Items are added to the game's inventory as-is; there is no check that an item works in game.
 - Quest rewards are shown for reference. The game delivers them, the editor does not.
-- Player level and faction rank come from specialization XP and reputation, so edit those.
+- **Player level & faction rank:** Character Level comes from **Total skill points** in **Character Level & Skill Points** (`1 + Total skill points`, synced with `SOLO/Level.json`), while the five **Specializations** tracks have their own separate XP/levels. Faction rank comes from faction reputation.
 - The editor tells you when a newer release is available.
 
 ## Patch Notes

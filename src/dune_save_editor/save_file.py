@@ -140,6 +140,18 @@ class ActiveContract:
     contract_uid: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class CharacterProgression:
+    total_xp_earned: int
+    total_skill_points: int
+    unspent_skill_points: int
+    keystone_bonus_skill_points: int
+
+    @property
+    def estimated_level(self) -> int:
+        return 1 + max(0, self.total_skill_points)
+
+
 def unpack_save(packed: bytes) -> tuple[int, bytes]:
     if not 8 < len(packed) <= MAX_PACKED_SIZE:
         raise SaveFormatError("File size is outside the supported range")
@@ -180,6 +192,8 @@ class DuneSave:
         self._tag = tag
         self._source_digest = source_digest
         self.dirty = False
+        self._pending_solo_name: str | None = None
+        self._pending_solo_level: int | None = None
 
     @classmethod
     def open(cls, path: Path | str) -> DuneSave:
@@ -341,7 +355,7 @@ class DuneSave:
         self.dirty = True
 
     def rename_player(self, player_row_id: int, name: str) -> str:
-        """Set the character name; it is stored only in player_state.character_name."""
+        """Set character name in player_state and queue sibling SOLO/CharacterData.json sync."""
         name = name.strip()
         if not 1 <= len(name) <= 20 or not name.isprintable():
             raise StatError("Character name must be 1-20 printable characters")
@@ -351,8 +365,97 @@ class DuneSave:
             )
         if cursor.rowcount != 1:
             raise StatError("The selected player does not exist")
+        self._pending_solo_name = name
         self.dirty = True
         return name
+
+    def _level_entity(
+        self, player_row_id: int
+    ) -> tuple[int, dict[str, Any], dict[str, Any]] | None:
+        if not (
+            self._table_has_columns("actor_fgl_entities", {"actor_id", "entity_id"})
+            and self._table_has_columns("fgl_entities", {"entity_id", "components"})
+        ):
+            return None
+        pawn_id = self._player_actor_ids(player_row_id)["pawn"]
+        rows = self._db.execute(
+            """
+            SELECT fe.entity_id, json(fe.components)
+            FROM actor_fgl_entities AS afe
+            JOIN fgl_entities AS fe ON fe.entity_id = afe.entity_id
+            WHERE afe.actor_id = ?
+            ORDER BY CASE WHEN afe.name = 'DuneCharacter' THEN 0 ELSE 1 END, afe.entity_id
+            """,
+            (pawn_id,),
+        ).fetchall()
+        for entity_id, raw_components in rows:
+            try:
+                doc = json.loads(raw_components) if raw_components else {}
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            component = doc.get("FLevelComponent")
+            if (
+                isinstance(component, list)
+                and len(component) >= 2
+                and isinstance(component[1], dict)
+            ):
+                return int(entity_id), doc, component[1]
+        return None
+
+    def character_progression(self, player_row_id: int) -> CharacterProgression | None:
+        """Read character XP and skill point counters from FLevelComponent."""
+        found = self._level_entity(player_row_id)
+        if found is None:
+            return None
+        _entity_id, _doc, body = found
+        return CharacterProgression(
+            total_xp_earned=int(body.get("TotalXPEarned", 0)),
+            total_skill_points=int(body.get("TotalSkillPoints", 0)),
+            unspent_skill_points=int(body.get("UnspentSkillPoints", 0)),
+            keystone_bonus_skill_points=int(body.get("KeystoneBonusSkillPoints", 0)),
+        )
+
+    def update_character_progression(
+        self,
+        player_row_id: int,
+        *,
+        total_xp_earned: int,
+        total_skill_points: int,
+        unspent_skill_points: int,
+        keystone_bonus_skill_points: int,
+    ) -> None:
+        found = self._level_entity(player_row_id)
+        if found is None:
+            raise StatError("This save does not contain character level data")
+        entity_id, doc, body = found
+        updates = {
+            "TotalXPEarned": ("Total XP earned", total_xp_earned),
+            "TotalSkillPoints": ("Total skill points", total_skill_points),
+            "UnspentSkillPoints": ("Unspent skill points", unspent_skill_points),
+            "KeystoneBonusSkillPoints": (
+                "Keystone bonus points",
+                keystone_bonus_skill_points,
+            ),
+        }
+        validated: dict[str, int] = {}
+        for key, (label, value) in updates.items():
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise StatError(f"{label} must be a whole number")
+            if not 0 <= value <= MAX_VIRTUAL_CURRENCY:
+                raise StatError(f"{label} must be between 0 and {MAX_VIRTUAL_CURRENCY:,}")
+            validated[key] = value
+        if all(body.get(key, 0) == value for key, value in validated.items()):
+            return
+        body.update(validated)
+        with self._db:
+            self._db.execute(
+                "UPDATE fgl_entities SET components = jsonb(?) WHERE entity_id = ?",
+                (json.dumps(doc, separators=(",", ":")), entity_id),
+            )
+        self._pending_solo_level = 1 + validated["TotalSkillPoints"]
+        self.dirty = True
 
     def specializations(self, player_row_id: int) -> list[Specialization]:
         actor_ids = self._player_actor_ids(player_row_id)
@@ -1363,6 +1466,60 @@ class DuneSave:
         finally:
             db.close()
 
+    @staticmethod
+    def _write_atomic_text(
+        target: Path, content: str, backup_directory: Path, stamp: str
+    ) -> None:
+        if target.exists():
+            backup_directory.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, backup_directory / f"{target.name}.backup-{stamp}")
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                dir=target.parent,
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
+
+    def _sync_solo_metadata(
+        self, target: Path, backup_directory: Path, stamp: str
+    ) -> None:
+        solo_dir = target.parent / "SOLO"
+        if self._pending_solo_name is not None:
+            char_data = solo_dir / "CharacterData.json"
+            if char_data.is_file():
+                try:
+                    payload = json.loads(char_data.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    payload = None
+                if (
+                    isinstance(payload, dict)
+                    and payload.get("CharacterName") != self._pending_solo_name
+                ):
+                    payload["CharacterName"] = self._pending_solo_name
+                    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                    self._write_atomic_text(char_data, encoded, backup_directory, stamp)
+            self._pending_solo_name = None
+
+        if self._pending_solo_level is not None:
+            level_file = solo_dir / "Level.json"
+            if level_file.is_file():
+                self._write_atomic_text(
+                    level_file, str(self._pending_solo_level), backup_directory, stamp
+                )
+            self._pending_solo_level = None
+
     def save(self, destination: Path | str | None = None) -> Path | None:
         target = Path(destination).resolve() if destination else self.path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1379,10 +1536,10 @@ class DuneSave:
         packed = pack_save(self._db.serialize(), self._tag)
         self._validate_packed(packed)
 
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        backup_directory = target.parent / "Save Editor Backups"
         backup: Path | None = None
         if target.exists():
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            backup_directory = target.parent / "Save Editor Backups"
             backup_directory.mkdir(parents=True, exist_ok=True)
             backup = backup_directory / f"{target.name}.backup-{stamp}"
             shutil.copy2(target, backup)
@@ -1401,6 +1558,7 @@ class DuneSave:
             if temporary is not None and temporary.exists():
                 temporary.unlink()
 
+        self._sync_solo_metadata(target, backup_directory, stamp)
         self.path = target
         self._source_digest = hashlib.sha256(packed).digest()
         self.dirty = False

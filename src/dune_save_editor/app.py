@@ -239,6 +239,10 @@ class SaveEditorApp:
         self.stat_variables: dict[str, tk.StringVar | tk.BooleanVar] = {}
         self.stat_widgets: dict[str, ttk.Widget] = {}
         self.available_stat_keys: set[str] = set()
+        self.progression_variables: dict[str, tk.StringVar] = {}
+        self.progression_widgets: dict[str, ttk.Entry] = {}
+        self.progression_available = False
+        self.estimated_level_text = tk.StringVar(value="—")
         self.specialization_variables: dict[int, tuple[tk.StringVar, tk.StringVar]] = {}
         self.faction_variables: dict[int, tuple[tk.StringVar, tk.StringVar]] = {}
         self._update_results: queue.SimpleQueue[ReleaseInfo | None] = queue.SimpleQueue()
@@ -939,7 +943,11 @@ class SaveEditorApp:
         name_entry.bind("<Return>", lambda _e: self.rename_character())
         rename_button = ttk.Button(name_row, text="Rename", command=self.rename_character)
         rename_button.pack(side=tk.LEFT)
-        tip(rename_button, "Changes the name of your character (1-20 characters). Save to keep it.")
+        tip(
+            rename_button,
+            "Changes the name of your character (1-20 characters) in game.db and syncs "
+            "SOLO/CharacterData.json on Save.",
+        )
 
         content = ttk.Frame(parent)
         content.pack(fill=tk.BOTH, expand=True)
@@ -968,8 +976,54 @@ class SaveEditorApp:
             self.stat_variables[definition.key] = variable
             self.stat_widgets[definition.key] = widget
 
+        progression = ttk.Labelframe(
+            content, text="Character Level & Skill Points", padding=10
+        )
+        prog_slot = len(group_order)
+        progression.grid(
+            row=prog_slot // 2, column=prog_slot % 2, sticky="nsew", padx=5, pady=5
+        )
+        progression.columnconfigure(1, weight=1)
+        ttk.Label(progression, text="Estimated level").grid(
+            row=0, column=0, sticky=tk.W, pady=3
+        )
+        ttk.Label(
+            progression, textvariable=self.estimated_level_text, style="Muted.TLabel"
+        ).grid(row=0, column=1, sticky=tk.E, padx=(12, 0), pady=3)
+        progression_fields = (
+            (
+                "total_xp_earned",
+                "Total XP earned",
+                "Total character XP stored in FLevelComponent.",
+            ),
+            (
+                "total_skill_points",
+                "Total skill points",
+                "Level is 1 + Total skill points (e.g. 199 for Level 200). "
+                "Syncs SOLO/Level.json on Save.",
+            ),
+            (
+                "unspent_skill_points",
+                "Unspent skill points",
+                "Skill points currently available to spend in skill trees.",
+            ),
+            (
+                "keystone_bonus_skill_points",
+                "Keystone bonus points",
+                "Bonus skill points granted by specialization keystones.",
+            ),
+        )
+        for row, (key, label, hint) in enumerate(progression_fields, start=1):
+            ttk.Label(progression, text=label).grid(row=row, column=0, sticky=tk.W, pady=3)
+            var = tk.StringVar()
+            entry = ttk.Entry(progression, textvariable=var, width=18)
+            entry.grid(row=row, column=1, sticky=tk.EW, padx=(12, 0), pady=3)
+            tip(entry, hint)
+            self.progression_variables[key] = var
+            self.progression_widgets[key] = entry
+
         overview = ttk.Labelframe(content, text="Save overview (read-only)", padding=10)
-        slot = len(group_order)
+        slot = len(group_order) + 1
         overview.grid(row=slot // 2, column=slot % 2, sticky="nsew", padx=5, pady=5)
         overview.columnconfigure(1, weight=1)
         self.overview_frame = overview
@@ -1901,6 +1955,25 @@ class SaveEditorApp:
                 variable.set(f"{value:g}")
             else:
                 variable.set(str(value))
+        progression = self.save.character_progression(self.player_row_id)
+        if progression is None:
+            self.progression_available = False
+            self.estimated_level_text.set("—")
+            for key, widget in self.progression_widgets.items():
+                self.progression_variables[key].set("Not stored in this save")
+                widget.configure(state=tk.DISABLED)
+        else:
+            self.progression_available = True
+            self.estimated_level_text.set(str(progression.estimated_level))
+            prog_values = {
+                "total_xp_earned": progression.total_xp_earned,
+                "total_skill_points": progression.total_skill_points,
+                "unspent_skill_points": progression.unspent_skill_points,
+                "keystone_bonus_skill_points": progression.keystone_bonus_skill_points,
+            }
+            for key, widget in self.progression_widgets.items():
+                widget.configure(state=tk.NORMAL)
+                self.progression_variables[key].set(str(prog_values[key]))
 
     def max_specializations(self) -> None:
         for (_track_type, name), (xp, level) in zip(
@@ -2087,7 +2160,28 @@ class SaveEditorApp:
                     updates[key] = int(str(raw))
                 else:
                     updates[key] = float(str(raw))
+            typed_name = self.name_variable.get().strip()
+            player = next(
+                (p for p in self.save.players() if p.row_id == self.player_row_id),
+                self.save.players()[0],
+            )
+            prog_updates: dict[str, int] | None = None
+            if self.progression_available:
+                prog_updates = {
+                    key: int(str(var.get()))
+                    for key, var in self.progression_variables.items()
+                }
             self.save.update_character_stats(self.player_row_id, updates)
+            if typed_name != player.character_name:
+                self.save.rename_player(self.player_row_id, typed_name)
+            if prog_updates is not None:
+                self.save.update_character_progression(
+                    self.player_row_id,
+                    total_xp_earned=prog_updates["total_xp_earned"],
+                    total_skill_points=prog_updates["total_skill_points"],
+                    unspent_skill_points=prog_updates["unspent_skill_points"],
+                    keystone_bonus_skill_points=prog_updates["keystone_bonus_skill_points"],
+                )
         except (SaveError, TypeError, ValueError, tk.TclError) as exc:
             messagebox.showerror("Invalid character statistic", str(exc))
             return

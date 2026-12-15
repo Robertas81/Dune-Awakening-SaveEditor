@@ -4,6 +4,10 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 
 ## New Features
 
+- **Character Level, Skill Points & Solo Rename Sync** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
+  - Added `CharacterProgression`, `DuneSave.character_progression()`, and `DuneSave.update_character_progression()` to read and edit `TotalXPEarned`, `TotalSkillPoints`, `UnspentSkillPoints`, and `KeystoneBonusSkillPoints` in `fgl_entities` (`FLevelComponent`).
+  - Updated `DuneSave.rename_player()`, `update_character_progression()`, and `DuneSave.save()` to atomically sync sibling `SOLO/CharacterData.json` and `SOLO/Level.json` (with backups in `Save Editor Backups/`).
+  - Added the **Character Level & Skill Points** section on the Character tab and updated `apply_stats()` to also apply edited character names.
 - **Solari Currency Editing** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
   - Added `SOLARI_CURRENCY_ID = 0` alongside `HOUSE_SCRIP_CURRENCY_ID = 1` in `player_virtual_currency_balances` (`EVirtualWallet`).
   - Added shared `_virtual_currency()` / `_set_virtual_currency()` helpers and public `DuneSave.solari()` / `DuneSave.set_solari()` methods.
@@ -35,4 +39,4 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 ## Tests & Verification
 
 - Added unit and integration tests in [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **70 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
+- Verified **72 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
