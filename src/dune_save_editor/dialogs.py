@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import weakref
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -94,6 +95,7 @@ class ScrollFrame(ttk.Frame):
     """
 
     SELF_SCROLLING = ("Treeview", "Text", "Listbox", "TCombobox", "TSpinbox")
+    _bound_roots: weakref.WeakSet[tk.Misc] = weakref.WeakSet()
 
     def __init__(
         self,
@@ -116,8 +118,7 @@ class ScrollFrame(ttk.Frame):
         self.window = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda _e: self._resize())
         self.canvas.bind("<Configure>", lambda _e: self._resize())
-        self.bind("<Enter>", self._bind_wheel)
-        self.bind("<Leave>", self._unbind_wheel)
+        self._ensure_wheel_bindings()
 
     def _resize(self) -> None:
         # min_size replaces the natural size for pages whose lists scroll by themselves.
@@ -138,30 +139,28 @@ class ScrollFrame(ttk.Frame):
         elif not needed and bar.winfo_ismapped():
             bar.grid_remove()
 
-    def _bind_wheel(self, _event: tk.Event) -> None:
-        for sequence, handler in self._wheel_bindings():
-            self.bind_all(sequence, handler)
+    def _ensure_wheel_bindings(self) -> None:
+        root = self.winfo_toplevel()._root()
+        if root in ScrollFrame._bound_roots:
+            return
+        ScrollFrame._bound_roots.add(root)
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            root.bind_all(sequence, ScrollFrame._dispatch_wheel, add="+")
+        for sequence in ("<Shift-MouseWheel>", "<Shift-Button-4>", "<Shift-Button-5>"):
+            root.bind_all(sequence, ScrollFrame._dispatch_shift_wheel, add="+")
 
-    def _unbind_wheel(self, event: tk.Event) -> None:
-        # Leave also fires when the pointer moves onto a child; only unbind when truly outside.
-        inside = self.winfo_containing(event.x_root, event.y_root)
-        if inside is None or not str(inside).startswith(str(self)):
-            for sequence, _handler in self._wheel_bindings():
-                self.unbind_all(sequence)
-
-    def _wheel_bindings(self) -> tuple[tuple[str, Callable[[tk.Event], None]], ...]:
-        return (
-            ("<MouseWheel>", self._wheel),
-            ("<Shift-MouseWheel>", self._shift_wheel),
-            ("<Button-4>", self._wheel),
-            ("<Button-5>", self._wheel),
-            ("<Shift-Button-4>", self._shift_wheel),
-            ("<Shift-Button-5>", self._shift_wheel),
-        )
-
-    def _scrolls_itself(self, event: tk.Event) -> bool:
-        target = self.winfo_containing(event.x_root, event.y_root)
-        return target is not None and target.winfo_class() in self.SELF_SCROLLING
+    @classmethod
+    def _find_scroll_frame(cls, event: tk.Event) -> tuple[tk.Misc | None, ScrollFrame | None]:
+        try:
+            target = event.widget.winfo_containing(event.x_root, event.y_root)
+        except tk.TclError:
+            target = None
+        current: tk.Misc | None = target
+        while current is not None:
+            if isinstance(current, ScrollFrame) and current.winfo_exists():
+                return target, current
+            current = getattr(current, "master", None)
+        return target, None
 
     @staticmethod
     def _steps(event: tk.Event) -> int:
@@ -169,13 +168,19 @@ class ScrollFrame(ttk.Frame):
             return -1 if event.num == 4 else 1
         return -1 * (event.delta // 120 or (1 if event.delta > 0 else -1))
 
-    def _wheel(self, event: tk.Event) -> None:
-        if not self._scrolls_itself(event) and self.vertical.winfo_ismapped():
-            self.canvas.yview_scroll(self._steps(event), "units")
+    @classmethod
+    def _dispatch_wheel(cls, event: tk.Event) -> None:
+        target, frame = cls._find_scroll_frame(event)
+        if frame is None or (target is not None and target.winfo_class() in cls.SELF_SCROLLING):
+            return
+        if frame.vertical.winfo_ismapped():
+            frame.canvas.yview_scroll(cls._steps(event), "units")
 
-    def _shift_wheel(self, event: tk.Event) -> None:
-        if self.horizontal.winfo_ismapped():
-            self.canvas.xview_scroll(self._steps(event), "units")
+    @classmethod
+    def _dispatch_shift_wheel(cls, event: tk.Event) -> None:
+        _target, frame = cls._find_scroll_frame(event)
+        if frame is not None and frame.horizontal.winfo_ismapped():
+            frame.canvas.xview_scroll(cls._steps(event), "units")
 
 
 def tip(widget: tk.Misc, text: str) -> None:
@@ -356,7 +361,10 @@ class ModsDialog:
         try:
             self.save.set_item_augments(
                 self.record.item_id,
-                [(key, grade, self.augments[key].stat_count) for key, grade in self.slots],
+                [
+                    (key, grade, self.augments[key].stat_count if key in self.augments else None)
+                    for key, grade in self.slots
+                ],
             )
         except SaveError as exc:
             messagebox.showerror("Could not write mods", str(exc), parent=self.window)

@@ -105,7 +105,9 @@ def test_restore_backup_keeps_safety_copy(tmp_path):
     edited = source.read_bytes()
 
     (backup,) = list_backups(source)
-    restore_backup(backup, source)
+    safety = restore_backup(backup, source)
+    assert safety is not None and safety.exists()
+    assert safety.read_bytes() == edited
     assert source.read_bytes() == backup.read_bytes() != edited
     assert any(
         p.read_bytes() == edited
@@ -186,4 +188,67 @@ def test_character_overview_skips_tables_the_save_lacks(tmp_path):
     overview = save.character_overview(save.players()[0].row_id)
     assert overview["Character name"] == "Test Character"
     assert "Map markers" not in overview  # the synthetic save has no such table
+    save.close()
+
+
+def test_set_item_augments_preserves_unknown_roll_data(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    inventory = save.carried_inventories(save.players()[0].row_id)[0]
+    item_id = save.inventory_items(inventory.inventory_id)[0].item_id
+    stats = json.dumps(
+        {
+            "FItemStackAndDurabilityStats": [[], {}],
+            "FAugmentedItemStats": [
+                [],
+                {
+                    "AppliedAugments": [{"Name": "UnknownMod"}],
+                    "AppliedAugmentQualities": [2],
+                    "AppliedAugmentRollData": [
+                        {"StatRolls": [0.42, 0.77], "AppliedEffectIndices": [1]}
+                    ],
+                },
+            ],
+        }
+    )
+    save._db.execute("UPDATE items SET stats = ? WHERE id = ?", (stats, item_id))
+
+    save.set_item_augments(
+        item_id,
+        [("UnknownMod", 3, None), ("T6_Augment_Acuracy1", 5, 1)],
+    )
+    stored = json.loads(save.inventory_items(inventory.inventory_id)[0].stats)
+    assert stored["FAugmentedItemStats"][1]["AppliedAugmentRollData"] == [
+        {"StatRolls": [0.42, 0.77], "AppliedEffectIndices": [1]},
+        {"StatRolls": [1.0], "AppliedEffectIndices": []},
+    ]
+    save.close()
+
+
+def test_optional_keystone_and_building_tables_degrade_gracefully(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    player = save.players()[0].row_id
+
+    assert save.purchased_keystones(player) == set()
+    with pytest.raises(StatError, match="specialization perk tables"):
+        save.unlock_keystones(player, ["A"])
+
+    pawn = save._player_actor_ids(player)["pawn"]
+    properties = save._actor_documents(pawn)["properties"]
+    properties["TechKnowledgePlayerComponent"] = {
+        "m_TechKnowledge": {"m_TechKnowledgeData": []}
+    }
+    save._db.execute(
+        "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
+        (json.dumps(properties), pawn),
+    )
+
+    assert save.unlock_research(player, ["BLD_Z_Patent"]) == 1
+    assert save.dirty
+    save.dirty = False
+    assert save.unlock_research(player, ["BLD_Z_Patent"]) == 0
+    assert not save.dirty
     save.close()

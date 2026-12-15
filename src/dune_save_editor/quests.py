@@ -77,6 +77,44 @@ def quest_completion_plan(
     return complete_ids, reveal_ids
 
 
+def all_quests_completion_plan(
+    quests: Iterable[QuestNode],
+    completed_node_ids: Iterable[str],
+) -> dict[int, tuple[tuple[str, ...], tuple[str, ...]]]:
+    """Return ``{reset_group: (complete_ids, reveal_ids)}`` for every unfinished leaf quest.
+
+    Parent nodes are never completed directly, matching ``quest_completion_plan``.
+    Nodes already completed or being completed in this batch are excluded from ``reveal_ids``.
+    """
+
+    quest_list = tuple(quests)
+    already_completed = set(completed_node_ids)
+    pending_leaves = [
+        quest
+        for quest in quest_list
+        if not quest.child_ids and quest.node_id not in already_completed
+    ]
+    if not pending_leaves:
+        return {}
+
+    will_be_completed = already_completed | {quest.node_id for quest in pending_leaves}
+    complete_by_group: dict[int, list[str]] = defaultdict(list)
+    reveal_by_group: dict[int, list[str]] = defaultdict(list)
+    for quest in pending_leaves:
+        complete_by_group[quest.reset_group].append(quest.node_id)
+        for next_id in quest.next_ids:
+            if next_id not in will_be_completed:
+                reveal_by_group[quest.reset_group].append(next_id)
+
+    return {
+        group: (
+            tuple(dict.fromkeys(c_ids)),
+            tuple(dict.fromkeys(reveal_by_group.get(group, ()))),
+        )
+        for group, c_ids in sorted(complete_by_group.items())
+    }
+
+
 def _localized_text(value: Any) -> str:
     if isinstance(value, str):
         return value

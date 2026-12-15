@@ -9,8 +9,8 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 - **Inventories:** add, remove, or change items in your backpack and owned vehicles, including Grade 1-5 gear. Filter by category and grade, edit several stacks at once, and attach mods with saved loadout presets.
 - **Character Statistics:** character name, health, Intel Points, hydration, heat, spice, and more, plus a save overview.
 - **Specializations & Level:** XP and level for all five tracks, a perk overview with bonus totals, and perk unlocking.
-- **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your House Scrip balance.
-- **Quests:** browse every quest and finish single objectives.
+- **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.
+- **Quests:** browse every quest, finish single objectives, or complete all unfinished objectives at once.
 - **Research:** unlock schematics, buildings and sets from the research tree, sorted by tier.
 
 ## How to use

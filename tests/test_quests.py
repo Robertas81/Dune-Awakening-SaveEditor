@@ -1,11 +1,15 @@
 import json
 
+from test_save_file import make_save
+
 from dune_save_editor.quests import (
+    all_quests_completion_plan,
     load_quest_catalog,
     quest_catalog_from_fmodel,
     quest_completion_plan,
     write_quest_catalog,
 )
+from dune_save_editor.save_file import DuneSave
 
 
 def ref(path):
@@ -182,3 +186,33 @@ def test_follow_ups_split_sufficient_from_conditional_and_follow_tags(tmp_path):
     )
     assert by_id["DA_SQ_Chain.A"].conditional_next_ids == ("DA_SQ_Chain.NeedsBoth",)
     assert by_id["DA_SQ_Chain.B"].next_ids == ("DA_SQ_Chain.NeedsEither",)
+
+
+def test_all_quests_completion_plan_groups_leaves_and_applies_bundled_catalog(tmp_path):
+    bundled = load_quest_catalog()
+    by_id = {node.node_id: node for node in bundled}
+
+    plan = all_quests_completion_plan(bundled, set())
+    assert plan
+    assert set(plan) <= {1, 2}
+    all_complete = [node_id for complete_ids, _ in plan.values() for node_id in complete_ids]
+    assert all(not by_id[node_id].child_ids for node_id in all_complete)
+    assert not any(by_id[node_id].child_ids for node_id in all_complete)
+    assert len(all_complete) == sum(1 for node in bundled if not node.child_ids)
+
+    source = tmp_path / "game.db"
+    output = tmp_path / "edited.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    for reset_group, (complete_ids, reveal_ids) in plan.items():
+        save.complete_journey_nodes(1, complete_ids, reveal_ids, reset_group=reset_group)
+    assert save.dirty
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    completed_after = {
+        node_id for node_id, state in reopened.journey_states(1).items() if state.completed
+    }
+    assert all_quests_completion_plan(bundled, completed_after) == {}
+    reopened.close()

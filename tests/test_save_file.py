@@ -360,6 +360,45 @@ def test_house_scrip_upsert_round_trip_and_validation(tmp_path):
     reopened.close()
 
 
+def test_solari_upsert_round_trip_and_validation(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "solari.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    assert save.solari(1) is None  # minimal schema has no wallet table
+    with pytest.raises(StatError, match="no virtual currency table"):
+        save.set_solari(1, 5)
+
+    # Real-save schema; House Scrip (currency 1) must stay untouched.
+    save._db.executescript(
+        """
+        CREATE TABLE player_virtual_currency_balances (
+            player_controller_id INTEGER, currency_id INTEGER NOT NULL,
+            balance INTEGER NOT NULL, PRIMARY KEY(player_controller_id, currency_id)
+        ) STRICT, WITHOUT ROWID;
+        """
+    )
+    controller = save._player_actor_ids(1)["controller"]
+    save._db.execute(
+        "INSERT INTO player_virtual_currency_balances VALUES (?, 1, 55)", (controller,)
+    )
+    assert save.solari(1) == 0
+    save.set_solari(1, 51_000)  # insert
+    save.set_solari(1, 100_000)  # update
+    for bad in (-1, 2_147_483_648, 1.5, True):
+        with pytest.raises(StatError, match="Solari"):
+            save.set_solari(1, bad)
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    assert reopened.solari(1) == 100_000
+    assert reopened._db.execute(
+        "SELECT currency_id, balance FROM player_virtual_currency_balances ORDER BY 1"
+    ).fetchall() == [(0, 100_000), (1, 55)]
+    reopened.close()
+
+
 def test_edit_character_stats_and_round_trip(tmp_path):
     source = tmp_path / "game.db"
     output = tmp_path / "edited.db"
@@ -475,4 +514,15 @@ def test_legacy_pawn_specialization_is_read_then_migrated_to_controller(tmp_path
     assert save._db.execute(
         "SELECT xp_amount, level FROM specialization_tracks WHERE player_id = 10 AND track_type = 3"
     ).fetchone() == (33_333, 33.0)
+    save.close()
+
+
+def test_update_faction_reputations_noop_does_not_mark_dirty(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+
+    save.update_faction_reputations(1, {1: 101, 2: 0, 4: 0})
+
+    assert not save.dirty
     save.close()

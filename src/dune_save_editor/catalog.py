@@ -637,3 +637,38 @@ def default_item_stats(item: CatalogItem) -> str:
         {"FItemStackAndDurabilityStats": [[], durability]},
         separators=(",", ":"),
     )
+
+
+def fresh_item_stats(item: CatalogItem, existing_stats: str | None = None) -> str:
+    """Build clean stats for a newly added item without cloning damage or augments."""
+    if not existing_stats:
+        return default_item_stats(item)
+    try:
+        parsed = json.loads(existing_stats)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default_item_stats(item)
+    if not isinstance(parsed, dict):
+        return default_item_stats(item)
+
+    payload = dict(parsed)
+    payload.pop("FAugmentedItemStats", None)
+    if item.max_durability > 0:
+        payload["FItemStackAndDurabilityStats"] = [
+            [],
+            {
+                "DecayedMaxDurability": item.max_durability,
+                "CurrentDurability": item.max_durability,
+            },
+        ]
+    else:
+        stack_stats = payload.get("FItemStackAndDurabilityStats")
+        if (
+            isinstance(stack_stats, list)
+            and len(stack_stats) >= 2
+            and isinstance(stack_stats[1], dict)
+            and "DecayedMaxDurability" in stack_stats[1]
+        ):
+            details = dict(stack_stats[1])
+            details["CurrentDurability"] = details["DecayedMaxDurability"]
+            payload["FItemStackAndDurabilityStats"] = [stack_stats[0], details]
+    return json.dumps(payload, separators=(",", ":"))

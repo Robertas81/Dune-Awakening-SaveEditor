@@ -11,13 +11,18 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from dune_save_editor import __version__
-from dune_save_editor.catalog import CatalogItem, default_item_stats, load_catalog
+from dune_save_editor.catalog import CatalogItem, fresh_item_stats, load_catalog
 from dune_save_editor.dialogs import DARK_COLORS, BackupsDialog, ModsDialog, ScrollFrame, tip
 from dune_save_editor.loadouts import (
     load_augment_catalog,
     restore_backup,
 )
-from dune_save_editor.quests import QuestNode, load_quest_catalog, quest_completion_plan
+from dune_save_editor.quests import (
+    QuestNode,
+    all_quests_completion_plan,
+    load_quest_catalog,
+    quest_completion_plan,
+)
 from dune_save_editor.research import (
     CATEGORY_LABELS,
     RESEARCH_CATEGORIES,
@@ -25,7 +30,7 @@ from dune_save_editor.research import (
     ResearchNode,
     load_research_catalog,
 )
-from dune_save_editor.save_file import DuneSave, Inventory, InventoryItem, SaveError
+from dune_save_editor.save_file import DuneSave, Inventory, InventoryItem, JourneyState, SaveError
 from dune_save_editor.save_locations import detect_save_locations
 from dune_save_editor.specialization import load_specialization_catalog, total_bonuses
 from dune_save_editor.stats import (
@@ -196,6 +201,7 @@ class SaveEditorApp:
         self.quests = load_quest_catalog()
         self.quest_by_id = {quest.node_id: quest for quest in self.quests}
         self.quest_rows: dict[str, QuestNode] = {}
+        self.quest_states: dict[str, JourneyState] = {}
         self.quest_search = tk.StringVar()
         self.quest_category = tk.StringVar(value="All quest types")
         self.quest_status = tk.StringVar(value="All states")
@@ -693,7 +699,9 @@ class SaveEditorApp:
         self.inventory_columns_button.configure(menu=self.inventory_columns_menu)
         entry = ttk.Entry(inventory_filter, textvariable=self.inventory_search)
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 0))
-        self.inventory_search.trace_add("write", lambda *_: self._populate_inventory())
+        self.inventory_search.trace_add(
+            "write", lambda *_: self._debounce(self._populate_inventory)
+        )
 
         inv_filter2 = ttk.Frame(left)
         inv_filter2.pack(fill=tk.X, pady=(0, 6))
@@ -1095,7 +1103,9 @@ class SaveEditorApp:
         search = ttk.Entry(filters, textvariable=self.research_search)
         search.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 10))
         tip(search, "Filter the research list by name.")
-        self.research_search.trace_add("write", lambda *_: self._populate_research())
+        self.research_search.trace_add(
+            "write", lambda *_: self._debounce(self._populate_research)
+        )
         choices = (
             (self.research_category, (ALL_CATEGORIES, *RESEARCH_CATEGORY_LABELS), 16),
             (self.research_tier, ("All tiers", *TIER_LABELS.values()), 20),
@@ -1191,7 +1201,12 @@ class SaveEditorApp:
 
     def _refresh_research(self) -> None:
         if self.save and self.player_row_id is not None:
-            self.research_state = self.save.research_states(self.player_row_id)
+            try:
+                self.research_state = self.save.research_states(self.player_row_id)
+            except SaveError:
+                self.research_state = {}
+        else:
+            self.research_state = {}
         self._populate_research()
 
     def _unlock_research(self, nodes: list[ResearchNode]) -> None:
@@ -1237,12 +1252,24 @@ class SaveEditorApp:
         )
         currency = ttk.Labelframe(parent, text="Currency", padding=12)
         currency.pack(fill=tk.X, pady=(12, 0))
-        ttk.Label(currency, text="House Scrip").grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(currency, text="Solari").grid(row=0, column=0, sticky=tk.W)
+        self.solari_variable = tk.StringVar()
+        self.solari_entry = ttk.Entry(
+            currency, textvariable=self.solari_variable, width=20, state=tk.DISABLED
+        )
+        self.solari_entry.grid(row=0, column=1, padx=(30, 0))
+        tip(
+            self.solari_entry,
+            "Your Solari balance (whole number, 0 or more). Applied with the button below.",
+        )
+        ttk.Label(currency, text="House Scrip").grid(
+            row=1, column=0, sticky=tk.W, pady=(6, 0)
+        )
         self.house_scrip_variable = tk.StringVar()
         self.house_scrip_entry = ttk.Entry(
             currency, textvariable=self.house_scrip_variable, width=20, state=tk.DISABLED
         )
-        self.house_scrip_entry.grid(row=0, column=1, padx=(30, 0))
+        self.house_scrip_entry.grid(row=1, column=1, padx=(30, 0), pady=(6, 0))
         tip(
             self.house_scrip_entry,
             "Your House Scrip balance (whole number, 0 or more). Applied with the button below.",
@@ -1296,6 +1323,21 @@ class SaveEditorApp:
         detail_frame = ttk.Labelframe(panes, text="Selected quest", padding=10)
         panes.add(list_frame, weight=3)
         panes.add(detail_frame, weight=2)
+
+        quest_actions = ttk.Frame(list_frame)
+        quest_actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.complete_all_quests_button = ttk.Button(
+            quest_actions,
+            text="Complete All Quests",
+            command=self._complete_all_quests,
+            state=tk.DISABLED,
+        )
+        self.complete_all_quests_button.pack(side=tk.LEFT)
+        tip(
+            self.complete_all_quests_button,
+            "Marks every unfinished quest objective as completed in memory. "
+            "Parent questlines are left to the game to close. Save to write the change.",
+        )
 
         tree_container = ttk.Frame(list_frame)
         tree_container.pack(fill=tk.BOTH, expand=True)
@@ -1389,16 +1431,6 @@ class SaveEditorApp:
         widget.insert("1.0", text)
         widget.configure(state=tk.DISABLED)
 
-    def _quest_state(self, quest: QuestNode) -> str:
-        if not self.save or self.player_row_id is None:
-            return "Open save"
-        state = self.save.journey_states(self.player_row_id).get(quest.node_id)
-        if state and state.completed:
-            return "Completed"
-        if state and state.revealed:
-            return "Available"
-        return "Hidden"
-
     def _populate_quests(self) -> None:
         if not hasattr(self, "quest_tree"):
             return
@@ -1414,6 +1446,7 @@ class SaveEditorApp:
             if self.save and self.player_row_id is not None
             else {}
         )
+        self.quest_states = states
         filtering = bool(query) or category != "All quest types" or wanted_state != "All states"
         matches: set[str] = set()
         for quest in self.quests:
@@ -1467,6 +1500,18 @@ class SaveEditorApp:
             if quest.node_id == selected_id:
                 self.quest_tree.selection_set(row_id)
                 self.quest_tree.see(row_id)
+        has_unfinished = bool(
+            self.save
+            and self.player_row_id is not None
+            and any(
+                not quest.child_ids
+                and not (states.get(quest.node_id) and states[quest.node_id].completed)
+                for quest in self.quests
+            )
+        )
+        self.complete_all_quests_button.configure(
+            state=tk.NORMAL if has_unfinished else tk.DISABLED
+        )
         self._sort_tree(self.quest_tree)
 
     def _sort_tree(self, tree: ttk.Treeview, column: str | None = None) -> None:
@@ -1517,12 +1562,7 @@ class SaveEditorApp:
         quest = self._selected_quest()
         if quest is None:
             return
-        states = (
-            self.save.journey_states(self.player_row_id)
-            if self.save and self.player_row_id is not None
-            else {}
-        )
-        state = states.get(quest.node_id)
+        state = self.quest_states.get(quest.node_id)
         state_label = (
             "Completed"
             if state and state.completed
@@ -1601,6 +1641,49 @@ class SaveEditorApp:
         self.status_text.set(
             f"Finished {quest.name}: {completed} node(s) completed, "
             f"{revealed} follow-up node(s) revealed. Save to write the change."
+        )
+
+    def _complete_all_quests(self) -> None:
+        if not self.save or self.player_row_id is None:
+            return
+        states = self.save.journey_states(self.player_row_id)
+        plan = all_quests_completion_plan(
+            self.quests,
+            (node_id for node_id, state in states.items() if state.completed),
+        )
+        if not plan:
+            messagebox.showinfo(
+                "All quests completed", "Every quest objective is already completed."
+            )
+            return
+        total_nodes = sum(len(complete_ids) for complete_ids, _ in plan.values())
+        if not messagebox.askyesno(
+            "Complete all quests?",
+            f"Mark all {total_nodes:,} unfinished quest objective(s) as completed?\n\n"
+            "Parent questlines are not forced directly, and quest rewards remain delivered "
+            "by the game. Edits stay in memory until you Save.",
+        ):
+            return
+        total_completed = 0
+        total_revealed = 0
+        try:
+            for reset_group, (complete_ids, reveal_ids) in plan.items():
+                completed, revealed = self.save.complete_journey_nodes(
+                    self.player_row_id,
+                    complete_ids,
+                    reveal_ids,
+                    reset_group=reset_group,
+                )
+                total_completed += completed
+                total_revealed += revealed
+        except (SaveError, ValueError) as exc:
+            messagebox.showerror("Could not complete all quests", str(exc))
+            return
+        self._populate_quests()
+        self._select_quest()
+        self.status_text.set(
+            f"Completed all quests: {total_completed:,} objective(s) completed, "
+            f"{total_revealed:,} follow-up node(s) revealed. Save to write the change."
         )
 
     def _discard_allowed(self) -> bool:
@@ -1738,7 +1821,11 @@ class SaveEditorApp:
         if not self.save or self.player_row_id is None:
             return
         self._populate_overview()
-        self.name_variable.set(self.save.players()[0].character_name)
+        player = next(
+            (p for p in self.save.players() if p.row_id == self.player_row_id),
+            self.save.players()[0],
+        )
+        self.name_variable.set(player.character_name)
         values = self.save.character_stats(self.player_row_id)
         self.available_stat_keys.clear()
         for definition in CHARACTER_STATS:
@@ -1873,6 +1960,9 @@ class SaveEditorApp:
         if not self.save or self.player_row_id is None:
             ttk.Label(self.faction_rows, text="Open a save to load factions.").grid(row=0, column=0)
             return
+        solari = self.save.solari(self.player_row_id)
+        self.solari_entry.configure(state=tk.DISABLED if solari is None else tk.NORMAL)
+        self.solari_variable.set("Not stored in this save" if solari is None else str(solari))
         scrip = self.save.house_scrip(self.player_row_id)
         self.house_scrip_entry.configure(state=tk.DISABLED if scrip is None else tk.NORMAL)
         self.house_scrip_variable.set("Not stored in this save" if scrip is None else str(scrip))
@@ -1975,16 +2065,20 @@ class SaveEditorApp:
                 faction_id: int(amount.get())
                 for faction_id, (amount, _level) in self.faction_variables.items()
             }
+            current_solari = self.save.solari(self.player_row_id)
+            solari = None if current_solari is None else int(self.solari_variable.get())
             current_scrip = self.save.house_scrip(self.player_row_id)
             scrip = None if current_scrip is None else int(self.house_scrip_variable.get())
             self.save.update_faction_reputations(self.player_row_id, updates)
+            if solari is not None and solari != current_solari:
+                self.save.set_solari(self.player_row_id, solari)
             if scrip is not None and scrip != current_scrip:
                 self.save.set_house_scrip(self.player_row_id, scrip)
         except (SaveError, TypeError, ValueError, tk.TclError) as exc:
-            messagebox.showerror("Invalid faction reputation or House Scrip", str(exc))
+            messagebox.showerror("Invalid faction reputation or currency", str(exc))
             return
         self._populate_factions()
-        self.status_text.set("Applied faction reputation and House Scrip in memory (not saved yet)")
+        self.status_text.set("Applied faction reputation and currency in memory (not saved yet)")
 
     def _populate_inventory(self) -> None:
         for row_id in self.inventory_tree.get_children():
@@ -2181,7 +2275,7 @@ class SaveEditorApp:
             f"{' and disabled' if not item.enabled else ''}. Add it anyway?",
         ):
             return
-        stats = self.save.stats_for_template(item.template_id) or default_item_stats(item)
+        stats = fresh_item_stats(item, self.save.stats_for_template(item.template_id))
         try:
             self.save.add_item(
                 self.inventory.inventory_id,
@@ -2352,6 +2446,9 @@ class SaveEditorApp:
             restore_backup(backup, path)
         except OSError as exc:
             messagebox.showerror("Restore failed", str(exc))
+            if path.exists():
+                self._open_path(path)
+            return
         self._open_path(path)
         self.status_text.set(f"Restored {backup.name}")
 

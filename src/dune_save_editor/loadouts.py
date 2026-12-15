@@ -127,8 +127,12 @@ def restore_backup(backup: Path | str, save_path: Path | str) -> Path | None:
     target = Path(save_path)
     safety: Path | None = None
     if target.exists():
-        safety = target.parent / BACKUP_DIRECTORY_NAME / f"{target.name}.backup-prerestore"
+        safety = (
+            target.parent
+            / BACKUP_DIRECTORY_NAME
+            / f"{target.name}.backup-prerestore-{int(target.stat().st_mtime)}"
+        )
         safety.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target, safety.with_name(safety.name + f"-{int(target.stat().st_mtime)}"))
+        shutil.copy2(target, safety)
     shutil.copy2(backup, target)
     return safety

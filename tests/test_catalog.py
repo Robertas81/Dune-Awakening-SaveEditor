@@ -1,8 +1,10 @@
 import json
 
 from dune_save_editor.catalog import (
+    CatalogItem,
     catalog_from_fmodel,
     default_item_stats,
+    fresh_item_stats,
     load_catalog,
     write_catalog,
 )
@@ -511,3 +513,48 @@ def test_catalog_version_two_round_trip_preserves_category(tmp_path):
     loaded = load_catalog(destination)
 
     assert loaded[0].category == "Resource"
+
+
+def test_fresh_item_stats_strips_augments_and_restores_full_durability():
+    item = CatalogItem(
+        template_id="TestRifle",
+        display_name="Test Rifle",
+        description="",
+        max_stack_size=1,
+        max_durability=120.0,
+        item_size=3.0,
+        tags=("Items.Holsters.RangedWeapons",),
+        enabled=True,
+        deprecated=False,
+        category_name="Weapons",
+    )
+    damaged_modded = json.dumps(
+        {
+            "FItemStackAndDurabilityStats": [
+                [],
+                {"CurrentDurability": 12.5, "DecayedMaxDurability": 80.0},
+            ],
+            "FAugmentedItemStats": [
+                [],
+                {
+                    "AppliedAugments": [{"Name": "T6_Augment_Acuracy1"}],
+                    "AppliedAugmentQualities": [5],
+                    "AppliedAugmentRollData": [
+                        {"StatRolls": [1.0], "AppliedEffectIndices": []}
+                    ],
+                    "AugmentedItemHash": 12345,
+                },
+            ],
+            "FExtraCustomData": {"KeepMe": True},
+        }
+    )
+
+    cleaned = json.loads(fresh_item_stats(item, damaged_modded))
+    assert "FAugmentedItemStats" not in cleaned
+    assert cleaned["FItemStackAndDurabilityStats"] == [
+        [],
+        {"DecayedMaxDurability": 120.0, "CurrentDurability": 120.0},
+    ]
+    assert cleaned["FExtraCustomData"] == {"KeepMe": True}
+    assert fresh_item_stats(item, None) == default_item_stats(item)
+    assert fresh_item_stats(item, "{bad json") == default_item_stats(item)

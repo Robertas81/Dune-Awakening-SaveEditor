@@ -26,10 +26,12 @@ SQLITE_HEADER = b"SQLite format 3\x00"
 WRAPPER_TAG = 1
 MAX_PACKED_SIZE = 256 * 1024 * 1024
 MAX_DATABASE_SIZE = 1024 * 1024 * 1024
-# EVirtualWallet in the game binary declares Solaris, HouseCredit, MAX, so HouseCredit is 1.
+# EVirtualWallet in the game binary declares Solaris, HouseCredit, MAX.
+SOLARI_CURRENCY_ID = 0
 HOUSE_SCRIP_CURRENCY_ID = 1
 # shortcut: the column is int64; capped at int32 in case the UI uses 32-bit, raise if confirmed.
 MAX_HOUSE_SCRIP = 2_147_483_647
+MAX_VIRTUAL_CURRENCY = MAX_HOUSE_SCRIP
 _WALLET_TABLE = "player_virtual_currency_balances"
 
 
@@ -188,6 +190,12 @@ class DuneSave:
     def _validate_database(db: sqlite3.Connection) -> None:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise SaveFormatError("SQLite quick_check failed")
+        try:
+            db.execute("SELECT jsonb('{}')").fetchone()
+        except sqlite3.OperationalError as exc:
+            raise SaveFormatError(
+                "SQLite 3.45 or newer (with jsonb support) is required to edit saves"
+            ) from exc
         required = {
             "actors": {"id", "properties", "gas_attributes"},
             "items": {"id", "inventory_id", "stack_size", "position_index", "template_id", "stats"},
@@ -448,8 +456,8 @@ class DuneSave:
                 amounts[name.casefold()] = amount
         return amounts
 
-    def house_scrip(self, player_row_id: int) -> int | None:
-        """House Scrip balance, 0 when no row exists, None when the save has no wallet table."""
+    def _virtual_currency(self, player_row_id: int, currency_id: int) -> int | None:
+        """Virtual currency balance, 0 when no row exists, None without a wallet table."""
         if not self._table_has_columns(
             _WALLET_TABLE, {"player_controller_id", "currency_id", "balance"}
         ):
@@ -458,17 +466,19 @@ class DuneSave:
         row = self._db.execute(
             f"SELECT balance FROM {_WALLET_TABLE} "
             "WHERE player_controller_id = ? AND currency_id = ?",
-            (controller_id, HOUSE_SCRIP_CURRENCY_ID),
+            (controller_id, currency_id),
         ).fetchone()
         return int(row[0]) if row else 0
 
-    def set_house_scrip(self, player_row_id: int, amount: int) -> None:
-        if self.house_scrip(player_row_id) is None:
+    def _set_virtual_currency(
+        self, player_row_id: int, currency_id: int, amount: int, label: str
+    ) -> None:
+        if self._virtual_currency(player_row_id, currency_id) is None:
             raise StatError("This save has no virtual currency table")
         if isinstance(amount, bool) or not isinstance(amount, int):
-            raise StatError("House Scrip must be a whole number")
-        if not 0 <= amount <= MAX_HOUSE_SCRIP:
-            raise StatError(f"House Scrip must be between 0 and {MAX_HOUSE_SCRIP:,}")
+            raise StatError(f"{label} must be a whole number")
+        if not 0 <= amount <= MAX_VIRTUAL_CURRENCY:
+            raise StatError(f"{label} must be between 0 and {MAX_VIRTUAL_CURRENCY:,}")
         controller_id = self._player_actor_ids(player_row_id)["controller"]
         with self._db:
             # Same upsert the game itself uses for this table.
@@ -479,9 +489,23 @@ class DuneSave:
                 ON CONFLICT(player_controller_id, currency_id) DO UPDATE SET
                 balance = excluded.balance
                 """,
-                (controller_id, HOUSE_SCRIP_CURRENCY_ID, amount),
+                (controller_id, currency_id, amount),
             )
         self.dirty = True
+
+    def solari(self, player_row_id: int) -> int | None:
+        """Solari balance, 0 when no row exists, None when the save has no wallet table."""
+        return self._virtual_currency(player_row_id, SOLARI_CURRENCY_ID)
+
+    def set_solari(self, player_row_id: int, amount: int) -> None:
+        self._set_virtual_currency(player_row_id, SOLARI_CURRENCY_ID, amount, "Solari")
+
+    def house_scrip(self, player_row_id: int) -> int | None:
+        """House Scrip balance, 0 when no row exists, None when the save has no wallet table."""
+        return self._virtual_currency(player_row_id, HOUSE_SCRIP_CURRENCY_ID)
+
+    def set_house_scrip(self, player_row_id: int, amount: int) -> None:
+        self._set_virtual_currency(player_row_id, HOUSE_SCRIP_CURRENCY_ID, amount, "House Scrip")
 
     def update_faction_reputations(self, player_row_id: int, updates: dict[int, int]) -> None:
         controller_id = self._player_actor_ids(player_row_id)["controller"]
@@ -558,23 +582,26 @@ class DuneSave:
                 entry["ReputationAmount"] = int(amount)
                 entry["timestamp"] = time.time()
                 properties_changed = True
-        with self._db:
-            if values:
-                self._db.executemany(
-                    """
-                    INSERT INTO player_faction_reputation (actor_id, faction_id, reputation_amount)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(actor_id, faction_id) DO UPDATE SET
-                        reputation_amount = excluded.reputation_amount
-                    """,
-                    values,
-                )
-            if properties_changed:
-                self._db.execute(
-                    "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
-                    (json.dumps(properties, separators=(",", ":")), controller_id),
-                )
-        self.dirty = True
+        table_changed = any(existing_table.get(fid) != amt for _cid, fid, amt in values)
+        if table_changed or properties_changed:
+            with self._db:
+                if table_changed:
+                    self._db.executemany(
+                        """
+                        INSERT INTO player_faction_reputation
+                            (actor_id, faction_id, reputation_amount)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(actor_id, faction_id) DO UPDATE SET
+                            reputation_amount = excluded.reputation_amount
+                        """,
+                        values,
+                    )
+                if properties_changed:
+                    self._db.execute(
+                        "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
+                        (json.dumps(properties, separators=(",", ":")), controller_id),
+                    )
+            self.dirty = True
 
     def carried_inventories(self, player_row_id: int) -> list[Inventory]:
         rows = self._db.execute(
@@ -835,7 +862,9 @@ class DuneSave:
         except (TypeError, KeyError, IndexError, ValueError, json.JSONDecodeError):
             return []
 
-    def set_item_augments(self, item_id: int, augments: list[tuple[str, int, int]]) -> None:
+    def set_item_augments(
+        self, item_id: int, augments: list[tuple[str, int, int | None]]
+    ) -> None:
         """Replace an item's applied augments with (template ID, grade, stat count) entries.
 
         The layout matches augmented gear in a real save: names as {"Name": id}, grades, and
@@ -853,11 +882,32 @@ class DuneSave:
         values: dict[str, Any] = {}
         if isinstance(previous, list) and len(previous) > 1 and isinstance(previous[1], dict):
             values = previous[1]
+        existing_rolls: dict[str, list[dict[str, Any]]] = {}
+        prev_augments = values.get("AppliedAugments")
+        prev_roll_data = values.get("AppliedAugmentRollData")
+        if isinstance(prev_augments, list) and isinstance(prev_roll_data, list):
+            for entry, roll in zip(prev_augments, prev_roll_data, strict=False):
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("Name"), str)
+                    and isinstance(roll, dict)
+                ):
+                    existing_rolls.setdefault(entry["Name"], []).append(dict(roll))
+
+        roll_data: list[dict[str, Any]] = []
+        for name, _, count in augments:
+            if count is not None:
+                roll_data.append({"StatRolls": [1.0] * count, "AppliedEffectIndices": []})
+            else:
+                preserved = existing_rolls.get(name)
+                if preserved:
+                    roll_data.append(preserved.pop(0))
+                else:
+                    roll_data.append({"StatRolls": [], "AppliedEffectIndices": []})
+
         values["AppliedAugments"] = [{"Name": name} for name, _, _ in augments]
         values["AppliedAugmentQualities"] = [int(grade) for _, grade, _ in augments]
-        values["AppliedAugmentRollData"] = [
-            {"StatRolls": [1.0] * count, "AppliedEffectIndices": []} for _, _, count in augments
-        ]
+        values["AppliedAugmentRollData"] = roll_data
         payload["FAugmentedItemStats"] = [[], values]
         encoded = json.dumps(payload, separators=(",", ":"))
         with self._db:
@@ -865,6 +915,13 @@ class DuneSave:
         self.dirty = True
 
     def purchased_keystones(self, player_row_id: int) -> set[str]:
+        if not (
+            self._table_has_columns(
+                "purchased_specialization_keystones", {"player_id", "keystone_id"}
+            )
+            and self._table_has_columns("specialization_keystones_map", {"id", "name"})
+        ):
+            return set()
         controller_id = self._player_actor_ids(player_row_id)["controller"]
         rows = self._db.execute(
             """
@@ -877,6 +934,13 @@ class DuneSave:
 
     def unlock_keystones(self, player_row_id: int, names: list[str]) -> int:
         """Mark specialization perks as purchased; returns how many were newly added."""
+        if not (
+            self._table_has_columns(
+                "purchased_specialization_keystones", {"player_id", "keystone_id"}
+            )
+            and self._table_has_columns("specialization_keystones_map", {"id", "name"})
+        ):
+            raise StatError("This save does not contain specialization perk tables")
         controller_id = self._player_actor_ids(player_row_id)["controller"]
         ids = {
             str(name): int(key)
@@ -953,18 +1017,28 @@ class DuneSave:
                 changed += 1
             elif key.startswith("BLD_"):
                 buildings.append((player_row_id, key[4:]))
-        if changed or buildings:
+        has_building_table = self._table_has_columns(
+            "building_progression_learned_building_sets",
+            {"character_id", "learned_building_set"},
+        )
+        buildings_added = 0
+        if changed or (buildings and has_building_table):
             with self._db:
-                self._db.execute(
-                    "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
-                    (json.dumps(properties, separators=(",", ":")), pawn_id),
-                )
-                self._db.executemany(
-                    "INSERT OR IGNORE INTO building_progression_learned_building_sets "
-                    "(character_id, learned_building_set) VALUES (?, ?)",
-                    buildings,
-                )
-            self.dirty = True
+                if changed:
+                    self._db.execute(
+                        "UPDATE actors SET properties = jsonb(?) WHERE id = ?",
+                        (json.dumps(properties, separators=(",", ":")), pawn_id),
+                    )
+                if buildings and has_building_table:
+                    before = self._db.total_changes
+                    self._db.executemany(
+                        "INSERT OR IGNORE INTO building_progression_learned_building_sets "
+                        "(character_id, learned_building_set) VALUES (?, ?)",
+                        buildings,
+                    )
+                    buildings_added = self._db.total_changes - before
+            if changed or buildings_added:
+                self.dirty = True
         return changed
 
     def character_overview(self, player_row_id: int) -> dict[str, str]:
