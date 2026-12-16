@@ -20,6 +20,47 @@ EQUIPMENT_QUALITY_EXCLUSION_TAGS = frozenset({"items.excludefromlootsystem"})
 
 
 @dataclass(frozen=True, slots=True)
+class ItemCapacitySpec:
+    kind: str
+    resource_type: str
+    max_capacity: float
+    unit: str
+
+
+ITEM_CAPACITIES: dict[str, ItemCapacitySpec] = {
+    # Water containers (FFillableItemStats)
+    "literjon": ItemCapacitySpec("fillable", "Water", 1000.0, "mL"),
+    "decajon": ItemCapacitySpec("fillable", "Water", 10000.0, "mL"),
+    "literjon_t6": ItemCapacitySpec("fillable", "Water", 20000.0, "mL"),
+    "highcapacityliterjon": ItemCapacitySpec("fillable", "Water", 1500.0, "mL"),
+    "highcapacityliterjon_02": ItemCapacitySpec("fillable", "Water", 1750.0, "mL"),
+    "highcapacityliterjon_03": ItemCapacitySpec("fillable", "Water", 2000.0, "mL"),
+    "highcapacityliterjon_04": ItemCapacitySpec("fillable", "Water", 2250.0, "mL"),
+    "highcapacityliterjon_05": ItemCapacitySpec("fillable", "Water", 2500.0, "mL"),
+    "highcapacityliterjon_06": ItemCapacitySpec("fillable", "Water", 3000.0, "mL"),
+    # Blood containers (FFillableItemStats)
+    "bloodsack_01": ItemCapacitySpec("fillable", "Blood", 3000.0, "mL"),
+    "bloodsack_02": ItemCapacitySpec("fillable", "Blood", 9000.0, "mL"),
+    "bloodsack_03": ItemCapacitySpec("fillable", "Blood", 15000.0, "mL"),
+    "bloodsack_t6": ItemCapacitySpec("fillable", "Blood", 24000.0, "mL"),
+    "bloodsack_unique_durable_02": ItemCapacitySpec("fillable", "Blood", 13000.0, "mL"),
+    "bloodsack_unique_durable_03": ItemCapacitySpec("fillable", "Blood", 16000.0, "mL"),
+    "bloodsack_unique_durable_04": ItemCapacitySpec("fillable", "Blood", 19000.0, "mL"),
+    "bloodsack_unique_durable_05": ItemCapacitySpec("fillable", "Blood", 22000.0, "mL"),
+    "bloodsack_unique_durable_06": ItemCapacitySpec("fillable", "Blood", 30000.0, "mL"),
+    # Fuel containers (FFuelContainerStats)
+    "fuelcanister": ItemCapacitySpec("fuel", "Fuel", 200.0, ""),
+    "fuelcanister_medium": ItemCapacitySpec("fuel", "Fuel", 400.0, ""),
+    "fuelcanister_large": ItemCapacitySpec("fuel", "Fuel", 800.0, ""),
+}
+
+
+def item_capacity_spec(template_id: str) -> ItemCapacitySpec | None:
+    """Return known capacity metadata for a fillable or fuel container template."""
+    return ITEM_CAPACITIES.get(template_id.casefold())
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogItem:
     template_id: str
     display_name: str

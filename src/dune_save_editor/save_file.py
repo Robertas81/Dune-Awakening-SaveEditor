@@ -34,9 +34,55 @@ MAX_HOUSE_SCRIP = 2_147_483_647
 MAX_VIRTUAL_CURRENCY = MAX_HOUSE_SCRIP
 _WALLET_TABLE = "player_virtual_currency_balances"
 # EInventoryType::ContractsInventory in the game binary.
+BACKPACK_INVENTORY_TYPE = 0
+PLACEABLE_FUEL_INVENTORY_TYPE = 3
+PLACEABLE_STORAGE_INVENTORY_TYPE = 4
+HOTBAR_INVENTORY_TYPE = 15
 CONTRACTS_INVENTORY_TYPE = 29
+BANK_INVENTORY_TYPE = 30
+EDITABLE_INVENTORY_TYPES = frozenset(
+    {
+        BACKPACK_INVENTORY_TYPE,
+        PLACEABLE_FUEL_INVENTORY_TYPE,
+        PLACEABLE_STORAGE_INVENTORY_TYPE,
+        HOTBAR_INVENTORY_TYPE,
+        BANK_INVENTORY_TYPE,
+    }
+)
 MAX_BLUEPRINT_USES = 9999
 MAX_BLUEPRINT_QUALITY = 5
+SKILL_TREE_KEY_TAGS: tuple[str, ...] = (
+    '(TagName="Skills.Key.BeneGesserit1")',
+    '(TagName="Skills.Key.BeneGesserit2")',
+    '(TagName="Skills.Key.BeneGesserit3")',
+    '(TagName="Skills.Key.Mentat1")',
+    '(TagName="Skills.Key.Mentat2")',
+    '(TagName="Skills.Key.Mentat3")',
+    '(TagName="Skills.Key.Planetologist1")',
+    '(TagName="Skills.Key.Planetologist2")',
+    '(TagName="Skills.Key.Planetologist3")',
+    '(TagName="Skills.Key.Swordmaster1")',
+    '(TagName="Skills.Key.Swordmaster2")',
+    '(TagName="Skills.Key.Swordmaster3")',
+    '(TagName="Skills.Key.Trooper1")',
+    '(TagName="Skills.Key.Trooper2")',
+    '(TagName="Skills.Key.Trooper3")',
+    '(TagName="Skills.Key.CapstoneAggression")',
+    '(TagName="Skills.Key.CapstoneAssassination")',
+    '(TagName="Skills.Key.CapstoneBlade")',
+    '(TagName="Skills.Key.CapstoneDriver")',
+    '(TagName="Skills.Key.CapstoneExplorer")',
+    '(TagName="Skills.Key.CapstoneGadgets")',
+    '(TagName="Skills.Key.CapstoneManipulation")',
+    '(TagName="Skills.Key.CapstoneMentalCalculus")',
+    '(TagName="Skills.Key.CapstoneResolve")',
+    '(TagName="Skills.Key.CapstoneScientist")',
+    '(TagName="Skills.Key.CapstoneSelfControl")',
+    '(TagName="Skills.Key.CapstoneSuspensorTech")',
+    '(TagName="Skills.Key.CapstoneTactician")',
+    '(TagName="Skills.Key.CapstoneWeaponry")',
+    '(TagName="Skills.Key.CapstoneWeirdingWay")',
+)
 
 
 class SaveError(RuntimeError):
@@ -88,14 +134,24 @@ class InventoryItem:
     quality_level: int
     stats: str
 
-    def _durability_value(self, key: str) -> float | None:
+    def _stats_struct(self, struct_name: str) -> dict[str, Any] | None:
         try:
             payload = json.loads(self.stats)
-            values = payload.get("FItemStackAndDurabilityStats", [])
-            details = values[1] if isinstance(values, list) and len(values) > 1 else {}
-            value = details.get(key) if isinstance(details, dict) else None
-            return float(value) if value is not None else None
+            values = payload.get(struct_name)
+            if isinstance(values, list) and len(values) > 1 and isinstance(values[1], dict):
+                return values[1]
+            return None
         except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    def _durability_value(self, key: str) -> float | None:
+        details = self._stats_struct("FItemStackAndDurabilityStats")
+        value = details.get(key) if details is not None else None
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
             return None
 
     @property
@@ -105,6 +161,44 @@ class InventoryItem:
     @property
     def stored_max_durability(self) -> float | None:
         return self._durability_value("DecayedMaxDurability")
+
+    @property
+    def fillable_amount(self) -> float | None:
+        details = self._stats_struct("FFillableItemStats")
+        if details is None:
+            return None
+        value = details.get("CurrentAmount")
+        if value is None:
+            return 0.0
+        if isinstance(value, bool):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def fillable_type(self) -> str | None:
+        details = self._stats_struct("FFillableItemStats")
+        if details is None:
+            return None
+        value = details.get("FillableType")
+        return value if isinstance(value, str) and value else None
+
+    @property
+    def fuel_amount(self) -> float | None:
+        details = self._stats_struct("FFuelContainerStats")
+        if details is None:
+            return None
+        value = details.get("CurrentFuelAmount")
+        if value is None:
+            return 0.0
+        if isinstance(value, bool):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,6 +559,63 @@ class DuneSave:
         self._pending_solo_level = 1 + validated["TotalSkillPoints"]
         self.dirty = True
 
+    def skill_tree_key_status(self, player_row_id: int) -> tuple[int, int] | None:
+        """Return (unlocked_count, total_count) for Skills.Key.* gates in FLevelComponent."""
+        found = self._level_entity(player_row_id)
+        if found is None:
+            return None
+        _entity_id, _doc, body = found
+        raw_module_data = body.get("ModuleData")
+        module_data = raw_module_data if isinstance(raw_module_data, dict) else {}
+        all_keys = tuple(
+            dict.fromkeys((*SKILL_TREE_KEY_TAGS, *(k for k in module_data if "Skills.Key." in k)))
+        )
+        unlocked = sum(
+            1
+            for key in all_keys
+            if isinstance(module_data.get(key), dict)
+            and isinstance(module_data[key].get("SkillPointsSpent"), int)
+            and not isinstance(module_data[key].get("SkillPointsSpent"), bool)
+            and module_data[key]["SkillPointsSpent"] >= 1
+        )
+        return unlocked, len(all_keys)
+
+    def unlock_all_skill_trees(self, player_row_id: int) -> tuple[int, int]:
+        """Unlock all class tier and branch capstone Skills.Key.* gates in FLevelComponent."""
+        found = self._level_entity(player_row_id)
+        if found is None:
+            raise StatError("This save does not contain character level data")
+        entity_id, doc, body = found
+        module_data = body.get("ModuleData")
+        if module_data is None:
+            module_data = {}
+            body["ModuleData"] = module_data
+        elif not isinstance(module_data, dict):
+            raise StatError("Character skill module data has an unsupported structure")
+
+        all_keys = tuple(
+            dict.fromkeys((*SKILL_TREE_KEY_TAGS, *(k for k in module_data if "Skills.Key." in k)))
+        )
+        changed = 0
+        for key in all_keys:
+            entry = module_data.get(key)
+            spent = entry.get("SkillPointsSpent") if isinstance(entry, dict) else None
+            if isinstance(spent, int) and not isinstance(spent, bool) and spent >= 1:
+                continue
+            updated = dict(entry) if isinstance(entry, dict) else {}
+            updated["SkillPointsSpent"] = 1
+            module_data[key] = updated
+            changed += 1
+
+        if changed:
+            with self._db:
+                self._db.execute(
+                    "UPDATE fgl_entities SET components = jsonb(?) WHERE entity_id = ?",
+                    (json.dumps(doc, separators=(",", ":")), entity_id),
+                )
+            self.dirty = True
+        return changed, len(all_keys)
+
     def specializations(self, player_row_id: int) -> list[Specialization]:
         actor_ids = self._player_actor_ids(player_row_id)
         controller_id = actor_ids["controller"]
@@ -734,10 +885,10 @@ class DuneSave:
             FROM player_state AS ps
             JOIN inventories AS inv
               ON inv.actor_id IN (ps.player_pawn_id, ps.player_controller_id)
-            WHERE ps.id = ? AND inv.inventory_type = 0
+            WHERE ps.id = ? AND inv.inventory_type = ?
             ORDER BY CASE WHEN inv.actor_id = ps.player_pawn_id THEN 0 ELSE 1 END, inv.id
             """,
-            (player_row_id,),
+            (player_row_id, BACKPACK_INVENTORY_TYPE),
         ).fetchall()
         return [
             Inventory(
@@ -747,6 +898,32 @@ class DuneSave:
                 max_item_volume=None if row[3] is None else float(row[3]),
                 owner_kind=str(row[4]),
                 owner_id=int(row[5]),
+            )
+            for row in rows
+        ]
+
+    def hotbar_inventories(self, player_row_id: int) -> list[Inventory]:
+        """Return editable hotbar inventories belonging to the selected player."""
+        rows = self._db.execute(
+            """
+            SELECT inv.id, inv.inventory_type, inv.max_item_count, inv.max_item_volume,
+                   inv.actor_id
+            FROM player_state AS ps
+            JOIN inventories AS inv
+              ON inv.actor_id IN (ps.player_pawn_id, ps.player_controller_id)
+            WHERE ps.id = ? AND inv.inventory_type = ?
+            ORDER BY CASE WHEN inv.actor_id = ps.player_pawn_id THEN 0 ELSE 1 END, inv.id
+            """,
+            (player_row_id, HOTBAR_INVENTORY_TYPE),
+        ).fetchall()
+        return [
+            Inventory(
+                inventory_id=int(row[0]),
+                inventory_type=int(row[1]),
+                max_item_count=None if row[2] is None else int(row[2]),
+                max_item_volume=None if row[3] is None else float(row[3]),
+                owner_kind="Hotbar",
+                owner_id=int(row[4]),
             )
             for row in rows
         ]
@@ -963,15 +1140,16 @@ class DuneSave:
         combined = f"{actor_class} {actor_name}".casefold()
         known_names = (
             (("ornithoptertransport", "carrierornithopter"), "Carrier Ornithopter"),
-            (("ornithoptermedium",), "Assault Ornithopter"),
-            (("ornithopterlight",), "Scout Ornithopter"),
+            (("ornithoptermedium", "mediumornithopter"), "Assault Ornithopter"),
+            (("ornithopterlight", "lightornithopter"), "Scout Ornithopter"),
             (("sandbike", "onemangroundcar"), "Sandbike"),
             (("buggy",), "Buggy"),
+            (("treadwheel",), "Treadwheel"),
         )
         for markers, label in known_names:
             if any(marker in combined for marker in markers):
                 return label
-        source = actor_name.strip("#") or actor_class.rsplit("/", 1)[-1]
+        source = actor_name.strip("#") or actor_class.rsplit("/", 1)[-1].split(".", 1)[-1]
         source = source.removeprefix("BP_").removesuffix("_C")
         words: list[str] = []
         current = ""
@@ -990,35 +1168,66 @@ class DuneSave:
         return " ".join(words) or "Vehicle"
 
     def vehicle_inventories(self, player_row_id: int) -> list[Inventory]:
-        """Return usable storage inventories belonging to the selected player's vehicles."""
+        """Return inventories belonging to the selected player's owned or backed-up vehicles."""
         required = {
             "vehicles": {"id"},
-            "permission_actor_rank": {"permission_actor_id", "player_id"},
-            "permission_actor": {"actor_id", "actor_name"},
             "actors": {"id", "class"},
         }
         if any(not self._table_has_columns(table, columns) for table, columns in required.items()):
             return []
 
+        has_rank = self._table_has_columns(
+            "permission_actor_rank", {"permission_actor_id", "player_id"}
+        )
+        has_backup = self._table_has_columns("backup_vehicles", {"character_id", "vehicle_id"})
+        if not has_rank and not has_backup:
+            return []
+        has_perm_actor = self._table_has_columns("permission_actor", {"actor_id", "actor_name"})
+
         actor_ids = self._player_actor_ids(player_row_id)
         possible_player_ids = sorted({player_row_id, *actor_ids.values()})
-        placeholders = ", ".join("?" for _ in possible_player_ids)
+        owned_vehicle_ids: set[int] = set()
+        if has_rank:
+            placeholders = ", ".join("?" for _ in possible_player_ids)
+            owned_vehicle_ids.update(
+                int(row[0])
+                for row in self._db.execute(
+                    f"SELECT permission_actor_id FROM permission_actor_rank "
+                    f"WHERE player_id IN ({placeholders})",
+                    possible_player_ids,
+                )
+            )
+        if has_backup:
+            owned_vehicle_ids.update(
+                int(row[0])
+                for row in self._db.execute(
+                    "SELECT vehicle_id FROM backup_vehicles WHERE character_id = ?",
+                    (player_row_id,),
+                )
+            )
+        if not owned_vehicle_ids:
+            return []
+
+        id_list = sorted(owned_vehicle_ids)
+        id_placeholders = ", ".join("?" for _ in id_list)
+        perm_select = "coalesce(pa.actor_name, '')" if has_perm_actor else "''"
+        perm_join = (
+            "LEFT JOIN permission_actor AS pa ON pa.actor_id = v.id" if has_perm_actor else ""
+        )
         rows = self._db.execute(
             f"""
             SELECT DISTINCT inv.id, inv.inventory_type, inv.max_item_count,
                    inv.max_item_volume, v.id, coalesce(a.class, ''),
-                   coalesce(pa.actor_name, '')
-            FROM permission_actor_rank AS rank
-            JOIN vehicles AS v ON v.id = rank.permission_actor_id
+                   {perm_select}
+            FROM vehicles AS v
             JOIN actors AS a ON a.id = v.id
             JOIN inventories AS inv ON inv.actor_id = v.id
-            LEFT JOIN permission_actor AS pa ON pa.actor_id = v.id
-            WHERE rank.player_id IN ({placeholders})
-              AND inv.inventory_type = 0
-              AND coalesce(inv.max_item_count, 0) > 0
+            {perm_join}
+            WHERE v.id IN ({id_placeholders})
+              AND inv.inventory_type = ?
             ORDER BY v.id, inv.id
             """,
-            possible_player_ids,
+            (*id_list, BACKPACK_INVENTORY_TYPE),
         ).fetchall()
         inventories: list[Inventory] = []
         for row in rows:
@@ -1029,9 +1238,171 @@ class DuneSave:
                 Inventory(
                     inventory_id=int(row[0]),
                     inventory_type=int(row[1]),
-                    max_item_count=int(row[2]),
+                    max_item_count=None if row[2] is None else int(row[2]),
                     max_item_volume=None if row[3] is None else float(row[3]),
                     owner_kind=owner_kind,
+                    owner_id=int(row[4]),
+                )
+            )
+        return inventories
+
+    @staticmethod
+    def _storage_name(building_type: str, actor_class: str, actor_name: str) -> str:
+        combined = f"{building_type} {actor_class} {actor_name}".casefold()
+        known_names = (
+            (("mediumstoragecontainer",), "Medium Storage Container"),
+            (("largestoragecontainer",), "Large Storage Container"),
+            (("spicesilo",), "Small Storage Container"),
+            (("medicalcontainer",), "Medical Storage Bin"),
+            (("storagecontainer",), "Storage Container"),
+            (("isotopegenerator",), "Isotope Generator"),
+            (("spicegenerator",), "Spice Generator"),
+            (("generator",), "Fuel-Powered Generator"),
+            (("totem",), "Sub-Fief Console"),
+        )
+        for markers, label in known_names:
+            if any(marker in combined for marker in markers):
+                return label
+        source = (
+            building_type.strip()
+            or actor_name.strip("#")
+            or actor_class.rsplit("/", 1)[-1].split(".", 1)[-1]
+        )
+        source = source.removeprefix("BP_")
+        for suffix in ("_Placeable_C", "_Placeable", "_C"):
+            source = source.removesuffix(suffix)
+        words: list[str] = []
+        current = ""
+        for character in source.replace("_", " "):
+            if current and character.isupper() and current[-1].islower():
+                words.append(current)
+                current = character
+            elif character == " ":
+                if current:
+                    words.append(current)
+                    current = ""
+            else:
+                current += character
+        if current:
+            words.append(current)
+        return " ".join(words) or "Storage Container"
+
+    def storage_inventories(self, player_row_id: int) -> list[Inventory]:
+        """Return bank vault and base placeable storage inventories owned by the player."""
+        inventories: list[Inventory] = []
+        bank_rows = self._db.execute(
+            """
+            SELECT inv.id, inv.inventory_type, inv.max_item_count, inv.max_item_volume,
+                   inv.actor_id
+            FROM player_state AS ps
+            JOIN inventories AS inv
+              ON inv.actor_id IN (ps.player_pawn_id, ps.player_controller_id)
+            WHERE ps.id = ?
+              AND inv.inventory_type = ?
+              AND (inv.max_item_count IS NULL OR inv.max_item_count != 0)
+            ORDER BY CASE WHEN inv.actor_id = ps.player_pawn_id THEN 0 ELSE 1 END, inv.id
+            """,
+            (player_row_id, BANK_INVENTORY_TYPE),
+        ).fetchall()
+        for row in bank_rows:
+            inventories.append(
+                Inventory(
+                    inventory_id=int(row[0]),
+                    inventory_type=int(row[1]),
+                    max_item_count=None if row[2] is None else int(row[2]),
+                    max_item_volume=None if row[3] is None else float(row[3]),
+                    owner_kind="Bank Vault",
+                    owner_id=int(row[4]),
+                )
+            )
+
+        if not (
+            self._table_has_columns("placeables", {"id"})
+            and self._table_has_columns("actors", {"id", "class"})
+        ):
+            return inventories
+
+        actor_ids = self._player_actor_ids(player_row_id)
+        possible_player_ids = sorted({player_row_id, *actor_ids.values()})
+        placeholders = ", ".join("?" for _ in possible_player_ids)
+
+        has_placed_by = self._table_has_columns("placeables", {"last_placed_by_player_id"})
+        has_owner_entity = self._table_has_columns("placeables", {"owner_entity_id"})
+        has_building_type = self._table_has_columns("placeables", {"building_type"})
+        has_is_hologram = self._table_has_columns("placeables", {"is_hologram"})
+        has_rank = self._table_has_columns(
+            "permission_actor_rank", {"permission_actor_id", "player_id"}
+        )
+        has_fgl = self._table_has_columns("actor_fgl_entities", {"actor_id", "entity_id"})
+        has_perm_actor = self._table_has_columns("permission_actor", {"actor_id", "actor_name"})
+
+        ownership_clauses: list[str] = []
+        params: list[Any] = []
+        if has_placed_by:
+            ownership_clauses.append(f"p.last_placed_by_player_id IN ({placeholders})")
+            params.extend(possible_player_ids)
+        if has_rank:
+            ownership_clauses.append(
+                "p.id IN (SELECT permission_actor_id FROM permission_actor_rank "
+                f"WHERE player_id IN ({placeholders}))"
+            )
+            params.extend(possible_player_ids)
+        if has_owner_entity and has_fgl and has_rank:
+            ownership_clauses.append(
+                "p.owner_entity_id IN ("
+                "SELECT afe.entity_id FROM actor_fgl_entities AS afe "
+                "JOIN permission_actor_rank AS r ON r.permission_actor_id = afe.actor_id "
+                f"WHERE r.player_id IN ({placeholders}))"
+            )
+            params.extend(possible_player_ids)
+
+        if not ownership_clauses:
+            return inventories
+
+        building_select = "coalesce(p.building_type, '')" if has_building_type else "''"
+        perm_select = "coalesce(pa.actor_name, '')" if has_perm_actor else "''"
+        perm_join = (
+            "LEFT JOIN permission_actor AS pa ON pa.actor_id = p.id" if has_perm_actor else ""
+        )
+        hologram_filter = "AND coalesce(p.is_hologram, 0) = 0" if has_is_hologram else ""
+        types = (
+            BACKPACK_INVENTORY_TYPE,
+            PLACEABLE_FUEL_INVENTORY_TYPE,
+            PLACEABLE_STORAGE_INVENTORY_TYPE,
+        )
+        type_placeholders = ", ".join("?" for _ in types)
+        params.extend(types)
+
+        rows = self._db.execute(
+            f"""
+            SELECT DISTINCT inv.id, inv.inventory_type, inv.max_item_count,
+                   inv.max_item_volume, p.id, {building_select},
+                   coalesce(a.class, ''), {perm_select}
+            FROM placeables AS p
+            JOIN actors AS a ON a.id = p.id
+            JOIN inventories AS inv ON inv.actor_id = p.id
+            {perm_join}
+            WHERE ({' OR '.join(ownership_clauses)})
+              {hologram_filter}
+              AND inv.inventory_type IN ({type_placeholders})
+              AND coalesce(inv.max_item_count, 0) > 0
+            ORDER BY CASE inv.inventory_type
+                         WHEN {PLACEABLE_STORAGE_INVENTORY_TYPE} THEN 0
+                         WHEN {BACKPACK_INVENTORY_TYPE} THEN 1
+                         ELSE 2
+                     END,
+                     p.id, inv.id
+            """,
+            params,
+        ).fetchall()
+        for row in rows:
+            inventories.append(
+                Inventory(
+                    inventory_id=int(row[0]),
+                    inventory_type=int(row[1]),
+                    max_item_count=None if row[2] is None else int(row[2]),
+                    max_item_volume=None if row[3] is None else float(row[3]),
+                    owner_kind=self._storage_name(str(row[5]), str(row[6]), str(row[7])),
                     owner_id=int(row[4]),
                 )
             )
@@ -1474,8 +1845,8 @@ class DuneSave:
         ).fetchone()
         if not row:
             raise InventoryError("Inventory no longer exists")
-        if row[1] != 0:
-            raise InventoryError("Only item-storage inventories (type 0) can be edited")
+        if row[1] not in EDITABLE_INVENTORY_TYPES:
+            raise InventoryError(f"Inventory type {row[1]} cannot be edited")
         return (None if row[0] is None else int(row[0]), int(row[1]))
 
     def add_item(
@@ -1610,6 +1981,104 @@ class DuneSave:
         if cursor.rowcount != 1:
             raise InventoryError("Item no longer exists")
         self.dirty = True
+
+    def update_item_fill_amount(
+        self,
+        item_id: int,
+        amount: float,
+        *,
+        kind: str,
+        resource_type: str | None = None,
+        maximum: float | None = None,
+    ) -> bool:
+        """Update liquid or fuel amount in ``FFillableItemStats`` or ``FFuelContainerStats``."""
+        if kind not in {"fillable", "fuel"}:
+            raise InventoryError(f"Unsupported capacity container kind: {kind}")
+        if isinstance(amount, bool):
+            raise InventoryError("Capacity amount must be numeric")
+        try:
+            value = float(amount)
+        except (TypeError, ValueError) as exc:
+            raise InventoryError("Capacity amount must be numeric") from exc
+        if not math.isfinite(value) or value < 0:
+            raise InventoryError("Capacity amount must be zero or greater")
+        if maximum is not None:
+            if isinstance(maximum, bool):
+                raise InventoryError("Maximum capacity must be numeric")
+            max_val = float(maximum)
+            if not math.isfinite(max_val) or max_val <= 0:
+                raise InventoryError("This item does not have a valid maximum capacity")
+            if value > max_val:
+                raise InventoryError(f"Amount must be between 0 and {max_val:g}")
+
+        row = self._db.execute("SELECT json(stats) FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            raise InventoryError("Item no longer exists")
+        try:
+            payload = json.loads(row[0]) if row[0] else {}
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise InventoryError("Item capacity data is invalid") from exc
+        if not isinstance(payload, dict):
+            raise InventoryError("Item capacity data is invalid")
+
+        old_canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        if kind == "fillable":
+            raw_struct = payload.get("FFillableItemStats")
+            prefix = (
+                list(raw_struct[0])
+                if isinstance(raw_struct, list)
+                and len(raw_struct) >= 1
+                and isinstance(raw_struct[0], list)
+                else []
+            )
+            details = (
+                dict(raw_struct[1])
+                if isinstance(raw_struct, list)
+                and len(raw_struct) >= 2
+                and isinstance(raw_struct[1], dict)
+                else {}
+            )
+            existing_type = details.get("FillableType")
+            resolved_type = resource_type or (
+                existing_type if isinstance(existing_type, str) and existing_type else None
+            )
+            if not resolved_type:
+                raise InventoryError("This item does not have a known liquid type")
+            if value == 0.0:
+                payload["FFillableItemStats"] = [[], {}]
+            else:
+                details["CurrentAmount"] = value
+                details["FillableType"] = resolved_type
+                payload["FFillableItemStats"] = [prefix, details]
+        else:
+            raw_struct = payload.get("FFuelContainerStats")
+            prefix = (
+                list(raw_struct[0])
+                if isinstance(raw_struct, list)
+                and len(raw_struct) >= 1
+                and isinstance(raw_struct[0], list)
+                else []
+            )
+            details = (
+                dict(raw_struct[1])
+                if isinstance(raw_struct, list)
+                and len(raw_struct) >= 2
+                and isinstance(raw_struct[1], dict)
+                else {}
+            )
+            details["CurrentFuelAmount"] = value
+            payload["FFuelContainerStats"] = [prefix, details]
+
+        if json.dumps(payload, sort_keys=True, separators=(",", ":")) == old_canonical:
+            return False
+
+        encoded = json.dumps(payload, separators=(",", ":"))
+        with self._db:
+            cursor = self._db.execute("UPDATE items SET stats = ? WHERE id = ?", (encoded, item_id))
+        if cursor.rowcount != 1:
+            raise InventoryError("Item no longer exists")
+        self.dirty = True
+        return True
 
     def remove_item(self, item_id: int) -> None:
         child = self._db.execute(

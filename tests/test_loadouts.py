@@ -7,14 +7,18 @@ from dune_save_editor.app import grade_matches
 from dune_save_editor.loadouts import (
     augment_catalog_from_fmodel,
     augment_fits,
+    delete_inventory_preset,
     delete_preset,
     list_backups,
     load_augment_catalog,
+    load_inventory_presets,
     load_presets,
     restore_backup,
+    save_inventory_preset,
     save_preset,
+    serialize_inventory_preset_items,
 )
-from dune_save_editor.save_file import DuneSave, StatError
+from dune_save_editor.save_file import DuneSave, InventoryItem, StatError
 
 
 def test_bundled_augment_catalog_matches_weapon_tags():
@@ -335,4 +339,156 @@ def test_restore_backup_also_restores_matching_solo_metadata(tmp_path):
     assert list((tmp_path / "Save Editor Backups").glob("Level.json.backup-prerestore-*"))
     reopened = DuneSave.open(source)
     assert reopened.players()[0].character_name == "Test Character"
+    reopened.close()
+
+
+def test_inventory_presets_save_load_delete_and_preserve_mods_and_fill(tmp_path):
+    presets_file = tmp_path / "inv_presets.json"
+    damaged_modded_gun = InventoryItem(
+        1,
+        0,
+        "B1C6_Unique_HarkAr2",
+        1,
+        5,
+        json.dumps(
+            {
+                "FItemStackAndDurabilityStats": [
+                    [],
+                    {"CurrentDurability": 42.5, "DecayedMaxDurability": 250.0},
+                ],
+                "FAugmentedItemStats": [
+                    [],
+                    {
+                        "AppliedAugments": [{"Name": "T6_Augment_Acuracy1"}],
+                        "AppliedAugmentQualities": [5],
+                        "AppliedAugmentRollData": [
+                            {"StatRolls": [1.0], "AppliedEffectIndices": []}
+                        ],
+                    },
+                ],
+            }
+        ),
+    )
+    filled_water = InventoryItem(
+        2,
+        1,
+        "Literjon_T6",
+        1,
+        0,
+        json.dumps(
+            {
+                "FItemStackAndDurabilityStats": [[], {}],
+                "FFillableItemStats": [[], {"CurrentAmount": 20000.0, "FillableType": "Water"}],
+            }
+        ),
+    )
+
+    entries = serialize_inventory_preset_items([damaged_modded_gun, filled_water])
+    assert len(entries) == 2
+    gun_stats = json.loads(entries[0]["stats"])
+    assert gun_stats["FItemStackAndDurabilityStats"][1]["CurrentDurability"] == 250.0
+    assert gun_stats["FAugmentedItemStats"][1]["AppliedAugments"] == [
+        {"Name": "T6_Augment_Acuracy1"}
+    ]
+    water_stats = json.loads(entries[1]["stats"])
+    assert water_stats["FFillableItemStats"][1]["CurrentAmount"] == 20000.0
+
+    with pytest.raises(ValueError, match="Preset name"):
+        save_inventory_preset("   ", entries, presets_file)
+    with pytest.raises(ValueError, match="At least one item"):
+        save_inventory_preset("Empty", [], presets_file)
+
+    assert save_inventory_preset("  Scout Kit  ", entries, presets_file) == "Scout Kit"
+    loaded = load_inventory_presets(presets_file)
+    assert list(loaded) == ["Scout Kit"]
+    assert loaded["Scout Kit"][0]["quality_level"] == 5
+
+    # Overwrite & delete
+    save_inventory_preset("Scout Kit", entries[:1], presets_file)
+    assert len(load_inventory_presets(presets_file)["Scout Kit"]) == 1
+    assert delete_inventory_preset("Scout Kit", presets_file) is True
+    assert delete_inventory_preset("Scout Kit", presets_file) is False
+    assert load_inventory_presets(presets_file) == {}
+
+
+def test_inventory_preset_round_trip_adds_combo_to_save(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "preset_applied.db"
+    presets_file = tmp_path / "inv_presets.json"
+    make_save(source)
+
+    save = DuneSave.open(source)
+    save._db.execute("UPDATE inventories SET max_item_count = 20 WHERE id = 20")
+    combo_records = [
+        InventoryItem(
+            10,
+            0,
+            "OrnithopterLightChassis_6",
+            1,
+            5,
+            '{"FItemStackAndDurabilityStats":[[],{}]}',
+        ),
+        InventoryItem(
+            11,
+            1,
+            "B1C6_Unique_HarkAr2",
+            1,
+            5,
+            json.dumps(
+                {
+                    "FItemStackAndDurabilityStats": [
+                        [],
+                        {"CurrentDurability": 120.0, "DecayedMaxDurability": 200.0},
+                    ],
+                    "FAugmentedItemStats": [
+                        [],
+                        {
+                            "AppliedAugments": [{"Name": "T6_Augment_Acuracy1"}],
+                            "AppliedAugmentQualities": [5],
+                            "AppliedAugmentRollData": [
+                                {"StatRolls": [1.0], "AppliedEffectIndices": []}
+                            ],
+                        },
+                    ],
+                }
+            ),
+        ),
+        InventoryItem(
+            12,
+            2,
+            "Literjon_T6",
+            1,
+            0,
+            '{"FItemStackAndDurabilityStats":[[],{}],'
+            '"FFillableItemStats":[[],{"CurrentAmount":20000.0,"FillableType":"Water"}]}',
+        ),
+    ]
+    save_inventory_preset(
+        "Thopter + Rifle + Water",
+        serialize_inventory_preset_items(combo_records),
+        presets_file,
+    )
+
+    loaded_entries = load_inventory_presets(presets_file)["Thopter + Rifle + Water"]
+    for entry in loaded_entries:
+        save.add_item(
+            20,
+            entry["template_id"],
+            entry["stack_size"],
+            entry["stats"],
+            quality_level=entry["quality_level"],
+        )
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    by_tpl = {item.template_id: item for item in reopened.inventory_items(20)}
+    assert by_tpl["OrnithopterLightChassis_6"].quality_level == 5
+    gun = by_tpl["B1C6_Unique_HarkAr2"]
+    assert gun.quality_level == 5
+    assert gun.durability == 200.0
+    assert reopened.item_augments(gun.item_id) == [("T6_Augment_Acuracy1", 5)]
+    water = by_tpl["Literjon_T6"]
+    assert water.fillable_amount == 20000.0
+    assert water.fillable_type == "Water"
     reopened.close()

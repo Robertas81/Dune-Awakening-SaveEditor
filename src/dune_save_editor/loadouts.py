@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -110,6 +111,97 @@ def delete_preset(name: str, path: Path | str | None = None) -> None:
     presets = load_presets(target)
     if presets.pop(name, None) is not None:
         target.write_text(json.dumps(presets, indent=1, sort_keys=True), encoding="utf-8")
+
+
+# --- inventory item presets ------------------------------------------------------------------
+
+
+def default_inventory_presets_path() -> Path:
+    return Path.home() / ".dune_save_editor_inventory_presets.json"
+
+
+def _clean_preset_stats(raw_stats: str) -> str:
+    try:
+        payload = json.loads(raw_stats)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return '{"FItemStackAndDurabilityStats":[[],{}]}'
+    if not isinstance(payload, dict):
+        return '{"FItemStackAndDurabilityStats":[[],{}]}'
+    cleaned = dict(payload)
+    stack_stats = cleaned.get("FItemStackAndDurabilityStats")
+    if (
+        isinstance(stack_stats, list)
+        and len(stack_stats) >= 2
+        and isinstance(stack_stats[1], dict)
+        and "DecayedMaxDurability" in stack_stats[1]
+    ):
+        details = dict(stack_stats[1])
+        details["CurrentDurability"] = details["DecayedMaxDurability"]
+        cleaned["FItemStackAndDurabilityStats"] = [stack_stats[0], details]
+    return json.dumps(cleaned, separators=(",", ":"))
+
+
+def serialize_inventory_preset_items(records: Iterable[Any]) -> list[dict[str, Any]]:
+    """Serialize inventory items (grades, mods, and fill stats) with restored durability."""
+    return [
+        {
+            "template_id": str(record.template_id),
+            "stack_size": max(1, int(record.stack_size)),
+            "quality_level": max(0, int(record.quality_level)),
+            "stats": _clean_preset_stats(record.stats),
+        }
+        for record in records
+    ]
+
+
+def load_inventory_presets(
+    path: Path | str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    source = Path(path) if path else default_inventory_presets_path()
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    valid: dict[str, list[dict[str, Any]]] = {}
+    for name, entries in payload.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(entries, list):
+            continue
+        items = [
+            entry
+            for entry in entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("template_id"), str)
+            and entry["template_id"].strip()
+        ]
+        if items:
+            valid[name] = items
+    return valid
+
+
+def save_inventory_preset(
+    name: str, items: list[dict[str, Any]], path: Path | str | None = None
+) -> str:
+    cleaned_name = name.strip()
+    if not cleaned_name:
+        raise ValueError("Preset name is required")
+    if not items:
+        raise ValueError("At least one item is required for a preset")
+    target = Path(path) if path else default_inventory_presets_path()
+    presets = load_inventory_presets(target)
+    presets[cleaned_name] = items
+    target.write_text(json.dumps(presets, indent=1, sort_keys=True), encoding="utf-8")
+    return cleaned_name
+
+
+def delete_inventory_preset(name: str, path: Path | str | None = None) -> bool:
+    target = Path(path) if path else default_inventory_presets_path()
+    presets = load_inventory_presets(target)
+    if presets.pop(name, None) is not None:
+        target.write_text(json.dumps(presets, indent=1, sort_keys=True), encoding="utf-8")
+        return True
+    return False
 
 
 # --- backups ---------------------------------------------------------------------------------

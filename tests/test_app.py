@@ -1,6 +1,8 @@
 from dune_save_editor.app import (
     ASSET_DIRECTORY,
     CatalogChoice,
+    SaveEditorApp,
+    capacity_summary,
     catalog_item_for_template,
     durability_summary,
     effective_max_durability,
@@ -174,3 +176,64 @@ def test_resolved_add_grade_uses_max_grade_only_for_graded_items():
     assert resolved_add_grade(graded, 0, True) == 5
     assert resolved_add_grade(graded, 2, False) == 2
     assert resolved_add_grade(ungraded, 0, True) == 0
+
+
+def test_capacity_summary_formats_water_blood_fuel_and_empty_items():
+    empty_literjon = InventoryItem(
+        1, 0, "Literjon_T6", 1, 0, '{"FItemStackAndDurabilityStats":[[],{}]}'
+    )
+    partial_literjon = InventoryItem(
+        2,
+        1,
+        "Literjon_T6",
+        1,
+        0,
+        '{"FFillableItemStats":[[],{"CurrentAmount":96.0,"FillableType":"Water"}]}',
+    )
+    full_hajra = InventoryItem(
+        3,
+        2,
+        "HighCapacityLiterjon_06",
+        1,
+        0,
+        '{"FFillableItemStats":[[],{"CurrentAmount":3000.0,"FillableType":"Water"}]}',
+    )
+    bloodbag = InventoryItem(
+        4,
+        3,
+        "Bloodsack_Unique_Durable_06",
+        1,
+        0,
+        '{"FFillableItemStats":[[],{"CurrentAmount":30000.0,"FillableType":"Blood"}]}',
+    )
+    fuel_cell = InventoryItem(
+        5,
+        4,
+        "FuelCanister_Large",
+        1,
+        0,
+        '{"FFuelContainerStats":[[],{"CurrentFuelAmount":399.838775}]}',
+    )
+    regular_item = InventoryItem(6, 5, "ScrapMetal", 10, 0, "{}")
+
+    assert capacity_summary(empty_literjon) == "0/20,000 mL (Water)"
+    assert capacity_summary(partial_literjon) == "96/20,000 mL (Water)"
+    assert capacity_summary(full_hajra) == "3,000/3,000 mL (Water)"
+    assert capacity_summary(bloodbag) == "30,000/30,000 mL (Blood)"
+    assert capacity_summary(fuel_cell) == "399.84/800 (Fuel)"
+    assert capacity_summary(regular_item) == ""
+
+
+def test_inventory_label_handles_storage_bank_and_zero_slot_vehicle():
+    assert (
+        SaveEditorApp._inventory_label(Inventory(11, 30, 500, 30000.0, "Bank Vault", 62))
+        == "Bank Vault — 500 slots (inventory 11)"
+    )
+    assert (
+        SaveEditorApp._inventory_label(Inventory(149, 4, 10, 250.0, "Small Storage Container", 197))
+        == "Small Storage Container #197 — 10 slots (inventory 149)"
+    )
+    assert (
+        SaveEditorApp._inventory_label(Inventory(135, 0, 0, 0.0, "Scout Ornithopter", 170))
+        == "Scout Ornithopter #170 — 0 slots (no storage module) (inventory 135)"
+    )

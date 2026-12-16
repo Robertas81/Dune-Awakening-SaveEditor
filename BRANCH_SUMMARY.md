@@ -22,6 +22,20 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
   - Added `all_quests_completion_plan()` to group all unfinished leaf quest objectives by `reset_group` while keeping parent questlines untouched for the game to close and excluding already-completed or batch-completed nodes from `reveal_ids`.
   - Added the **Complete All Quests** button and `_complete_all_quests()` handler (with confirmation prompt and dynamic enabled/disabled state) to the Quests tab.
   - Added `DuneSave.active_contracts()` and `DuneSave.clear_active_contracts()` plus the **Clear Active Contracts** button on the Quests tab to remove active `ContractItem` entries from `inventory_type = 29` and reset `ContractsCoordinatorComponent.m_TrackedContractItemUid`.
+- **Base Storage Containers, Bank Vault, Hotbar & Backed-up Vehicles** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py)):
+  - Expanded `EDITABLE_INVENTORY_TYPES` and `_inventory_limits()` to support Hotbar (`inventory_type = 15`), Bank Vault (`30`), base storage containers (`4`), and fuel/sub-fief placeables (`3`) alongside backpack/vehicle inventories (`0`).
+  - Added `DuneSave.hotbar_inventories()` and `DuneSave.storage_inventories()` (Bank Vault + non-hologram player-owned `placeables` via `last_placed_by_player_id`, `permission_actor_rank`, or sub-fief `owner_entity_id`) with `_storage_name()`.
+  - Updated `DuneSave.vehicle_inventories()` to also include `backup_vehicles`, recognize `lightornithopter` / `mediumornithopter` / `treadwheel`, and display 0-slot owned vehicles (`0 slots (no storage module)`).
+- **Water, Blood & Fuel Item Capacities + Refill to Max** ([`catalog.py`](src/dune_save_editor/catalog.py), [`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py)):
+  - Added `ItemCapacitySpec`, `ITEM_CAPACITIES`, and `item_capacity_spec()` covering water literjons, blood sacks, and vehicle fuel cells.
+  - Added `InventoryItem.fillable_amount`, `fillable_type`, `fuel_amount`, and `DuneSave.update_item_fill_amount()` to edit `FFillableItemStats` and `FFuelContainerStats` (resetting empty `FFillableItemStats` to `[[], {}]`).
+  - Added the `Capacity (Current/Max)` column (`capacity_summary()`), **Capacity…** (`edit_capacity()`), and **Refill to Max** (`refill_to_max()`) to the Inventory tab.
+- **Unlock All Skill Trees & Capstones** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py)):
+  - Added `SKILL_TREE_KEY_TAGS`, `DuneSave.skill_tree_key_status()`, and `DuneSave.unlock_all_skill_trees()` to unlock all 30 `Skills.Key.*` class school tier and branch capstone gates in `FLevelComponent.ModuleData`.
+  - Added the `unlocked / total` counter and **Unlock All Skill Trees & Capstones** button at the top of the Character tab, inside **Character Level & Skill Points**, and on the Specializations tab.
+- **Inventory Item Presets (`Save Preset As…`)** ([`loadouts.py`](src/dune_save_editor/loadouts.py), [`app.py`](src/dune_save_editor/app.py)):
+  - Added `default_inventory_presets_path()` (`~/.dune_save_editor_inventory_presets.json`), `serialize_inventory_preset_items()`, `load_inventory_presets()`, `save_inventory_preset()`, and `delete_inventory_preset()` preserving grades, mods, and fluid/fuel levels while restoring durability.
+  - Added the **Item preset** toolbar (**Add Preset**, **Save Preset As…**, **Delete Preset**) above the Inventory split pane with slot and projected-volume checks.
 
 ## Bug Fixes & Hardening
 
@@ -45,5 +59,5 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 
 ## Tests & Verification
 
-- Added unit and integration tests in [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **79 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and a headless Tkinter UI smoke test.
+- Added unit and integration tests in [`tests/test_app.py`](tests/test_app.py), [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
+- Verified **88 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and Tkinter UI geometry/smoke checks.

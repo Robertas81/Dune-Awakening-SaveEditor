@@ -831,3 +831,319 @@ def test_update_item_quality_level_round_trip_and_validation(tmp_path):
     with pytest.raises(InventoryError):
         reopened.update_item_quality_level(999_999, 5)
     reopened.close()
+
+
+def test_storage_inventories_discover_bank_placeables_and_edit_round_trip(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "edited_storage.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    silo_cls = (
+        "/Game/Dune/Environment/Props/Interactables/"
+        "BP_SpiceSiloContainer.BP_SpiceSiloContainer_C"
+    )
+    gen_cls = (
+        "/Game/Dune/Systems/Building/Pieces/"
+        "BP_Generator_Placeable.BP_Generator_Placeable_C"
+    )
+    save._db.executescript(
+        f"""
+        CREATE TABLE placeables (
+            id INTEGER PRIMARY KEY, owner_entity_id INTEGER, building_type TEXT,
+            is_hologram INTEGER NOT NULL DEFAULT 0,
+            last_placed_by_player_id INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        CREATE TABLE actor_fgl_entities (
+            actor_id INTEGER NOT NULL, entity_id INTEGER NOT NULL, slot_name TEXT NOT NULL,
+            PRIMARY KEY (actor_id, entity_id)
+        ) STRICT;
+
+        -- Bank vault on pawn (type 30)
+        INSERT INTO inventories (id, actor_id, inventory_type, max_item_count, max_item_volume)
+            VALUES (30, 11, 30, 500, 30000.0);
+
+        -- Sub-fief totem owned via permission_actor_rank + placeables
+        INSERT INTO actors (id, class, properties, gas_attributes) VALUES
+            (40, '/Game/Dune/Systems/Building/Pieces/BP_Totem.BP_Totem_C',
+                 jsonb('{{}}'), jsonb('{{}}')),
+            (41, '{silo_cls}', jsonb('{{}}'), jsonb('{{}}')),
+            (42, '{gen_cls}', jsonb('{{}}'), jsonb('{{}}')),
+            (43, '{silo_cls}', jsonb('{{}}'), jsonb('{{}}')),
+            (44, '{silo_cls}', jsonb('{{}}'), jsonb('{{}}'));
+
+        INSERT INTO permission_actor VALUES
+            (40, '##Totem_Placeable'),
+            (41, '##SpiceSilo_Placeable'),
+            (42, '##Generator_Placeable'),
+            (43, '##SpiceSilo_Placeable'),
+            (44, '##SpiceSilo_Placeable');
+        INSERT INTO permission_actor_rank VALUES (40, 10, 1);
+        INSERT INTO actor_fgl_entities VALUES (40, -100, 'Actor');
+
+        -- 41: owned via sub-fief owner_entity_id (type 4)
+        -- 42: owned via last_placed_by_player_id (type 3)
+        -- 43: hologram (must be excluded)
+        -- 44: unowned by player (must be excluded)
+        INSERT INTO placeables (
+            id, owner_entity_id, building_type, is_hologram, last_placed_by_player_id
+        ) VALUES
+            (40, -100, 'Totem_Placeable', 0, 10),
+            (41, -100, 'SpiceSilo_Placeable', 0, 999),
+            (42, NULL, 'Generator_Placeable', 0, 10),
+            (43, -100, 'SpiceSilo_Placeable', 1, 10),
+            (44, -999, 'SpiceSilo_Placeable', 0, 999);
+
+        INSERT INTO inventories (id, actor_id, inventory_type, max_item_count, max_item_volume)
+            VALUES
+            (400, 40, 3, 5, 50.0),
+            (401, 41, 4, 10, 250.0),
+            (402, 42, 3, 5, 100.0),
+            (403, 43, 4, 10, 250.0),
+            (404, 44, 4, 10, 250.0);
+        """
+    )
+
+    storages = save.storage_inventories(1)
+    assert [(inv.inventory_id, inv.owner_kind, inv.inventory_type) for inv in storages] == [
+        (30, "Bank Vault", 30),
+        (401, "Small Storage Container", 4),
+        (400, "Sub-Fief Console", 3),
+        (402, "Fuel-Powered Generator", 3),
+    ]
+
+    # Edit items in Small Storage Container (type 4) and Bank Vault (type 30)
+    added_chest = save.add_item(
+        401, "Stone", 50, '{"FItemStackAndDurabilityStats":[[],{}]}'
+    )
+    save.update_stack_size(added_chest, 120)
+    added_bank = save.add_item(
+        30, "SolarisCoin", 1000, '{"FItemStackAndDurabilityStats":[[],{}]}'
+    )
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    assert [(i.item_id, i.template_id, i.stack_size) for i in reopened.inventory_items(401)] == [
+        (added_chest, "Stone", 120)
+    ]
+    assert [(i.item_id, i.template_id, i.stack_size) for i in reopened.inventory_items(30)] == [
+        (added_bank, "SolarisCoin", 1000)
+    ]
+    reopened.remove_item(added_chest)
+    assert reopened.inventory_items(401) == []
+    reopened.close()
+
+
+def test_vehicle_inventories_include_backup_and_zero_slot_vehicles(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    scout_cls = (
+        "/Game/Dune/Systems/Vehicles/Blueprints/FlyingVehicles/"
+        "BP_LightOrnithopter_Choam.BP_LightOrnithopter_Choam_C"
+    )
+    save._db.executescript(
+        f"""
+        CREATE TABLE backup_vehicles (
+            character_id INTEGER NOT NULL, vehicle_id INTEGER NOT NULL,
+            PRIMARY KEY (character_id, vehicle_id)
+        ) STRICT;
+        INSERT INTO actors (id, class, properties, gas_attributes) VALUES
+            (32, '{scout_cls}', jsonb('{{}}'), jsonb('{{}}'));
+        INSERT INTO vehicles VALUES (32);
+        INSERT INTO backup_vehicles VALUES (1, 32);
+        INSERT INTO inventories (id, actor_id, inventory_type, max_item_count, max_item_volume)
+            VALUES (23, 32, 0, 0, 0.0);
+        """
+    )
+
+    vehicles = save.vehicle_inventories(1)
+    assert [(v.inventory_id, v.owner_kind, v.max_item_count) for v in vehicles] == [
+        (21, "Buggy", 2),
+        (23, "Scout Ornithopter", 0),
+    ]
+    with pytest.raises(InventoryError, match="no free slot"):
+        save.add_item(23, "Stone", 1, '{"FItemStackAndDurabilityStats":[[],{}]}')
+    save.close()
+
+
+def test_hotbar_inventory_is_listed_and_editable(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "edited_hotbar.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    save._db.execute(
+        "INSERT INTO inventories (id, actor_id, inventory_type, max_item_count, max_item_volume) "
+        "VALUES (25, 11, 15, 8, 0.0)"
+    )
+
+    hotbars = save.hotbar_inventories(1)
+    assert len(hotbars) == 1
+    assert hotbars[0].inventory_id == 25
+    assert hotbars[0].owner_kind == "Hotbar"
+    new_id = save.add_item(
+        25, "HighCapacityLiterjon_06", 1, '{"FItemStackAndDurabilityStats":[[],{}]}'
+    )
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    assert [(i.item_id, i.template_id) for i in reopened.inventory_items(25)] == [
+        (new_id, "HighCapacityLiterjon_06")
+    ]
+    reopened.close()
+
+
+def test_update_item_fill_amount_water_blood_fuel_and_validation(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "edited_fill.db"
+    make_save(source)
+    save = DuneSave.open(source)
+
+    water_id = save.add_item(
+        20,
+        "Literjon_T6",
+        1,
+        '{"FItemStackAndDurabilityStats":[[],{}],"FFillableItemStats":[[],{}]}',
+    )
+    blood_id = save.add_item(
+        20,
+        "Bloodsack_Unique_Durable_06",
+        1,
+        '{"FItemStackAndDurabilityStats":[[],{}],'
+        '"FFillableItemStats":[[],{"CurrentAmount":12000.0,"FillableType":"Blood"}]}',
+    )
+    fuel_id = save.add_item(
+        21,
+        "FuelCanister_Large",
+        1,
+        '{"FItemStackAndDurabilityStats":[[],{}],'
+        '"FFuelContainerStats":[[],{"CurrentFuelAmount":350.0}]}',
+    )
+    save.dirty = False
+
+    # No-op keeps dirty=False
+    assert (
+        save.update_item_fill_amount(
+            blood_id, 12000.0, kind="fillable", resource_type="Blood", maximum=30000.0
+        )
+        is False
+    )
+    assert not save.dirty
+
+    # Fill empty water literjon to max, partial blood, max fuel
+    assert (
+        save.update_item_fill_amount(
+            water_id, 20000.0, kind="fillable", resource_type="Water", maximum=20000.0
+        )
+        is True
+    )
+    assert (
+        save.update_item_fill_amount(
+            blood_id, 30000.0, kind="fillable", resource_type="Blood", maximum=30000.0
+        )
+        is True
+    )
+    assert save.update_item_fill_amount(fuel_id, 800.0, kind="fuel", maximum=800.0) is True
+    assert save.dirty
+
+    # Validation checks
+    with pytest.raises(InventoryError):
+        save.update_item_fill_amount(
+            water_id, 20001.0, kind="fillable", resource_type="Water", maximum=20000.0
+        )
+    with pytest.raises(InventoryError):
+        save.update_item_fill_amount(fuel_id, -1.0, kind="fuel", maximum=800.0)
+    with pytest.raises(InventoryError):
+        save.update_item_fill_amount(fuel_id, True, kind="fuel", maximum=800.0)
+
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    items_20 = {i.item_id: i for i in reopened.inventory_items(20)}
+    items_21 = {i.item_id: i for i in reopened.inventory_items(21)}
+    assert items_20[water_id].fillable_amount == 20000.0
+    assert items_20[water_id].fillable_type == "Water"
+    assert items_20[blood_id].fillable_amount == 30000.0
+    assert items_20[blood_id].fillable_type == "Blood"
+    assert items_21[fuel_id].fuel_amount == 800.0
+
+    # Emptying water resets FFillableItemStats back to [[], {}]
+    assert (
+        reopened.update_item_fill_amount(
+            water_id, 0.0, kind="fillable", resource_type="Water", maximum=20000.0
+        )
+        is True
+    )
+    emptied = next(i for i in reopened.inventory_items(20) if i.item_id == water_id)
+    assert emptied.fillable_amount == 0.0
+    assert emptied.fillable_type is None
+    assert json.loads(emptied.stats)["FFillableItemStats"] == [[], {}]
+    reopened.close()
+
+
+def test_unlock_all_skill_trees_sets_key_gates_and_round_trips(tmp_path):
+    source = tmp_path / "game.db"
+    output = tmp_path / "unlocked_skills.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    assert save.skill_tree_key_status(1) is None
+
+    level_components = json.dumps(
+        {
+            "FLevelComponent": [
+                0,
+                {
+                    "TotalXPEarned": 5000000,
+                    "TotalSkillPoints": 199,
+                    "UnspentSkillPoints": 188,
+                    "KeystoneBonusSkillPoints": 100,
+                    "ModuleData": {
+                        '(TagName="Skills.Ability.CablePull")': {"SkillPointsSpent": 1},
+                        '(TagName="Skills.Key.Trooper1")': {"SkillPointsSpent": 1},
+                        '(TagName="Skills.Key.Trooper2")': {"SkillPointsSpent": 0},
+                        '(TagName="Skills.Key.Mentat1")': {"SkillPointsSpent": 0},
+                    },
+                },
+            ]
+        }
+    )
+    save._db.executescript(
+        """
+        CREATE TABLE actor_fgl_entities (
+            actor_id INTEGER NOT NULL, entity_id INTEGER NOT NULL, slot_name TEXT NOT NULL,
+            PRIMARY KEY (actor_id, entity_id)
+        ) STRICT;
+        CREATE TABLE fgl_entities (
+            entity_id INTEGER PRIMARY KEY, components BLOB NOT NULL
+        ) STRICT;
+        """
+    )
+    save._db.execute("INSERT INTO actor_fgl_entities VALUES (11, 500, 'DuneCharacter')")
+    save._db.execute("INSERT INTO fgl_entities VALUES (500, jsonb(?))", (level_components,))
+    save.dirty = False
+
+    assert save.skill_tree_key_status(1) == (1, 30)
+    assert save.unlock_all_skill_trees(1) == (29, 30)
+    assert save.dirty
+    assert save.skill_tree_key_status(1) == (30, 30)
+
+    save.dirty = False
+    assert save.unlock_all_skill_trees(1) == (0, 30)
+    assert not save.dirty
+
+    save.save(output)
+    save.close()
+
+    reopened = DuneSave.open(output)
+    assert reopened.skill_tree_key_status(1) == (30, 30)
+    raw = reopened._db.execute(
+        "SELECT json(components) FROM fgl_entities WHERE entity_id = 500"
+    ).fetchone()[0]
+    body = json.loads(raw)["FLevelComponent"][1]
+    assert body["UnspentSkillPoints"] == 188
+    assert body["ModuleData"]['(TagName="Skills.Ability.CablePull")']["SkillPointsSpent"] == 1
+    assert body["ModuleData"]['(TagName="Skills.Key.Mentat1")']["SkillPointsSpent"] == 1
+    assert body["ModuleData"]['(TagName="Skills.Key.CapstoneWeaponry")']["SkillPointsSpent"] == 1
+    reopened.close()

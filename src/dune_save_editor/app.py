@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import queue
 import threading
@@ -9,13 +10,23 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Any
 
 from dune_save_editor import __version__
-from dune_save_editor.catalog import CatalogItem, fresh_item_stats, load_catalog
+from dune_save_editor.catalog import (
+    CatalogItem,
+    fresh_item_stats,
+    item_capacity_spec,
+    load_catalog,
+)
 from dune_save_editor.dialogs import DARK_COLORS, BackupsDialog, ModsDialog, ScrollFrame, tip
 from dune_save_editor.loadouts import (
+    delete_inventory_preset,
     load_augment_catalog,
+    load_inventory_presets,
     restore_backup,
+    save_inventory_preset,
+    serialize_inventory_preset_items,
 )
 from dune_save_editor.quests import (
     QuestNode,
@@ -32,6 +43,7 @@ from dune_save_editor.research import (
     load_research_catalog,
 )
 from dune_save_editor.save_file import (
+    HOTBAR_INVENTORY_TYPE,
     MAX_BLUEPRINT_USES,
     DuneSave,
     Inventory,
@@ -68,6 +80,7 @@ INVENTORY_COLUMN_DEFINITIONS = (
     ("quantity", "Qty", 55),
     ("quality", "Grade", 58),
     ("durability", "Durability (Current/Max)", 145),
+    ("capacity", "Capacity (Current/Max)", 155),
     ("weight", "Unit Weight", 78),
     ("total_weight", "Stack Weight", 85),
 )
@@ -108,7 +121,9 @@ def inventory_weight_summary(
 
     if inventory.max_item_volume is None:
         maximum = "not stored"
-    elif inventory.max_item_volume < 0:
+    elif inventory.max_item_volume < 0 or (
+        inventory.inventory_type == HOTBAR_INVENTORY_TYPE and inventory.max_item_volume == 0
+    ):
         maximum = "unlimited"
     else:
         maximum = _display_number(inventory.max_item_volume)
@@ -150,6 +165,24 @@ def durability_summary(record: InventoryItem, catalog_item: CatalogItem | None) 
     current_text = "—" if current is None else _display_number(current)
     maximum_text = "?" if maximum is None else _display_number(maximum)
     return f"{current_text}/{maximum_text}"
+
+
+def capacity_summary(record: InventoryItem) -> str:
+    spec = item_capacity_spec(record.template_id)
+    if spec is not None:
+        current = record.fillable_amount if spec.kind == "fillable" else record.fuel_amount
+        current_val = 0.0 if current is None else current
+        unit = f" {spec.unit}" if spec.unit else ""
+        label = record.fillable_type or spec.resource_type
+        return (
+            f"{_display_number(current_val)}/{_display_number(spec.max_capacity)}{unit} ({label})"
+        )
+    if record.fillable_amount is not None:
+        label = f" ({record.fillable_type})" if record.fillable_type else ""
+        return f"{_display_number(record.fillable_amount)}/? mL{label}"
+    if record.fuel_amount is not None:
+        return f"{_display_number(record.fuel_amount)}/? (Fuel)"
+    return ""
 
 
 def resolved_add_grade(item: CatalogItem, selected_grade: int, always_max_grade: bool) -> int:
@@ -236,6 +269,8 @@ class SaveEditorApp:
         self.path_text = tk.StringVar(value="No save open")
         self.inventory_search = tk.StringVar()
         self.inventory_choice = tk.StringVar()
+        self.inventory_presets: dict[str, list[dict[str, Any]]] = {}
+        self.inventory_preset_choice = tk.StringVar()
         self.inventory_weight_text = tk.StringVar(value="Max inventory weight: —")
         self.inventory_column_variables = {
             column: tk.BooleanVar(value=True)
@@ -260,6 +295,8 @@ class SaveEditorApp:
         self.progression_widgets: dict[str, ttk.Entry] = {}
         self.progression_available = False
         self.estimated_level_text = tk.StringVar(value="—")
+        self.skill_keys_text = tk.StringVar(value="—")
+        self.unlock_all_skill_trees_buttons: list[ttk.Button] = []
         self.specialization_variables: dict[int, tuple[tk.StringVar, tk.StringVar]] = {}
         self.faction_variables: dict[int, tuple[tk.StringVar, tk.StringVar]] = {}
         self._update_results: queue.SimpleQueue[ReleaseInfo | None] = queue.SimpleQueue()
@@ -641,8 +678,8 @@ class SaveEditorApp:
 
     @staticmethod
     def _wrap_inventory_actions(event: tk.Event) -> None:
-        # One row of five when there is room, otherwise three over two so labels never clip.
-        per_row = 5 if event.width >= 480 else 3
+        # Two rows of four when there is room, otherwise three per row so labels never clip.
+        per_row = 4 if event.width >= 480 else 3
         buttons = event.widget.winfo_children()
         last_row = (len(buttons) - 1) // per_row
         if buttons[-1].grid_info() and int(buttons[-1].grid_info()["row"]) == last_row:
@@ -653,7 +690,7 @@ class SaveEditorApp:
                 row=row, column=column, sticky=tk.EW, padx=(0 if column == 0 else 6, 0),
                 pady=(0 if row == 0 else 6, 0),
             )  # fmt: skip
-        for column in range(5):
+        for column in range(4):
             event.widget.columnconfigure(column, weight=1 if column < per_row else 0)
 
     def _fit_header(self, event: tk.Event) -> None:
@@ -666,6 +703,11 @@ class SaveEditorApp:
     def _refresh_save_state(self) -> None:
         for button in (self.save_button, self.backups_button):
             button.configure(state=tk.NORMAL if self.save else tk.DISABLED)
+        has_inventory = bool(self.save and self.inventory)
+        self.save_preset_button.configure(state=tk.NORMAL if has_inventory else tk.DISABLED)
+        self.add_preset_button.configure(
+            state=tk.NORMAL if has_inventory and self.inventory_presets else tk.DISABLED
+        )
         dirty = bool(self.save and self.save.dirty)
         if dirty:
             self.dirty_label.pack(side=tk.LEFT, padx=(12, 0), before=self.path_label)
@@ -689,6 +731,55 @@ class SaveEditorApp:
         )
         self.inventory_selector.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
         self.inventory_selector.bind("<<ComboboxSelected>>", self._select_inventory)
+
+        preset_bar = ttk.Frame(parent, padding=(0, 0, 0, 8))
+        preset_bar.pack(fill=tk.X)
+        ttk.Label(preset_bar, text="Item preset:").pack(side=tk.LEFT, padx=(8, 0))
+        self.inventory_preset_selector = ttk.Combobox(
+            preset_bar,
+            textvariable=self.inventory_preset_choice,
+            state="readonly",
+            width=30,
+        )
+        self.inventory_preset_selector.pack(side=tk.LEFT, padx=(8, 8))
+        tip(
+            self.inventory_preset_selector,
+            "Saved item combinations on this computer (vehicle kits, armor sets, "
+            "weapons with mods).",
+        )
+        self.add_preset_button = ttk.Button(
+            preset_bar,
+            text="Add Preset",
+            command=self.apply_inventory_preset,
+            style="Accent.TButton",
+            state=tk.DISABLED,
+        )
+        self.add_preset_button.pack(side=tk.LEFT)
+        tip(
+            self.add_preset_button,
+            "Adds all items from the selected preset into the current inventory.",
+        )
+        self.save_preset_button = ttk.Button(
+            preset_bar,
+            text="Save Preset As…",
+            command=self.save_inventory_preset_as,
+            state=tk.DISABLED,
+        )
+        self.save_preset_button.pack(side=tk.LEFT, padx=(6, 0))
+        tip(
+            self.save_preset_button,
+            "Saves the selected inventory items (or all items if none are selected) "
+            "as a reusable preset, keeping grades, mods, and water/blood/fuel levels.",
+        )
+        self.delete_preset_button = ttk.Button(
+            preset_bar,
+            text="Delete Preset",
+            command=self.delete_selected_inventory_preset,
+            state=tk.DISABLED,
+        )
+        self.delete_preset_button.pack(side=tk.LEFT, padx=(6, 0))
+        tip(self.delete_preset_button, "Deletes the selected item preset from this computer.")
+        self._refresh_inventory_presets()
 
         panes = ttk.Panedwindow(parent, orient=tk.HORIZONTAL)
         panes.pack(fill=tk.BOTH, expand=True)
@@ -774,6 +865,18 @@ class SaveEditorApp:
                 "Durability…",
                 self.edit_durability,
                 "Change the durability of the selected items.",
+                "Compact.TButton",
+            ),
+            (
+                "Capacity…",
+                self.edit_capacity,
+                "Set the water, blood, or fuel amount inside the selected container item.",
+                "Compact.TButton",
+            ),
+            (
+                "Refill to Max",
+                self.refill_to_max,
+                "Refills selected water, blood, or fuel container items to maximum capacity.",
                 "Compact.TButton",
             ),
             (
@@ -983,6 +1086,22 @@ class SaveEditorApp:
             "Changes the name of your character (1-20 characters) in game.db and syncs "
             "SOLO/CharacterData.json on Save.",
         )
+        top_unlock_button = ttk.Button(
+            name_row,
+            text="Unlock All Skill Trees & Capstones",
+            command=self.unlock_all_skill_trees,
+            state=tk.DISABLED,
+        )
+        top_unlock_button.pack(side=tk.RIGHT)
+        ttk.Label(name_row, textvariable=self.skill_keys_text, style="Muted.TLabel").pack(
+            side=tk.RIGHT, padx=(12, 8)
+        )
+        tip(
+            top_unlock_button,
+            "Unlocks all 5 class school tier gates and 15 branch capstones (Skills.Key.*) "
+            "without spending skill points.",
+        )
+        self.unlock_all_skill_trees_buttons.append(top_unlock_button)
 
         content = ttk.Frame(parent)
         content.pack(fill=tk.BOTH, expand=True)
@@ -1056,6 +1175,28 @@ class SaveEditorApp:
             tip(entry, hint)
             self.progression_variables[key] = var
             self.progression_widgets[key] = entry
+
+        ttk.Label(progression, text="Skill trees & capstones").grid(
+            row=5, column=0, sticky=tk.W, pady=3
+        )
+        ttk.Label(progression, textvariable=self.skill_keys_text, style="Muted.TLabel").grid(
+            row=5, column=1, sticky=tk.E, padx=(12, 0), pady=3
+        )
+        self.unlock_all_skill_trees_button = ttk.Button(
+            progression,
+            text="Unlock All Skill Trees & Capstones",
+            command=self.unlock_all_skill_trees,
+            state=tk.DISABLED,
+        )
+        self.unlock_all_skill_trees_button.grid(
+            row=6, column=0, columnspan=2, sticky=tk.EW, pady=(8, 0)
+        )
+        tip(
+            self.unlock_all_skill_trees_button,
+            "Unlocks all 5 class school tier gates and 15 branch capstones (Skills.Key.*) "
+            "without spending skill points.",
+        )
+        self.unlock_all_skill_trees_buttons.append(self.unlock_all_skill_trees_button)
 
         overview = ttk.Labelframe(content, text="Save overview (read-only)", padding=10)
         slot = len(group_order) + 1
@@ -1163,6 +1304,19 @@ class SaveEditorApp:
             button = ttk.Button(perk_actions, text=text, command=command)
             button.pack(side=tk.LEFT, padx=(0, 8))
             tip(button, hint)
+        spec_unlock_button = ttk.Button(
+            perk_actions,
+            text="Unlock All Skill Trees & Capstones",
+            command=self.unlock_all_skill_trees,
+            state=tk.DISABLED,
+        )
+        spec_unlock_button.pack(side=tk.LEFT, padx=(0, 8))
+        tip(
+            spec_unlock_button,
+            "Unlocks all 5 class school tier gates and 15 branch capstones (Skills.Key.*) "
+            "without spending skill points.",
+        )
+        self.unlock_all_skill_trees_buttons.append(spec_unlock_button)
         self.perk_tree.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
         tip(
             self.perk_tree,
@@ -2038,8 +2192,10 @@ class SaveEditorApp:
             if not players:
                 raise SaveError("No player record was found in this save")
             carried = opened.carried_inventories(players[0].row_id)
+            hotbar = opened.hotbar_inventories(players[0].row_id)
             vehicles = opened.vehicle_inventories(players[0].row_id)
-            inventories = [*carried, *vehicles]
+            storages = opened.storage_inventories(players[0].row_id)
+            inventories = [*carried, *hotbar, *vehicles, *storages]
             if not inventories:
                 raise SaveError("No editable item-storage inventory was found for the player")
         except (OSError, SaveError, ValueError) as exc:
@@ -2063,19 +2219,24 @@ class SaveEditorApp:
         self._refresh_research()
         self.status_text.set(
             f"Opened {opened.path.name} — player {players[0].character_name} — "
-            f"{len(carried)} carried and {len(vehicles)} vehicle storage inventories"
+            f"{len(carried)} carried, {len(hotbar)} hotbar, "
+            f"{len(vehicles)} vehicle, and {len(storages)} storage inventories"
         )
 
     @staticmethod
     def _inventory_label(inventory: Inventory) -> str:
         owner = inventory.owner_kind
-        if owner not in {"Character", "Controller"} and inventory.owner_id is not None:
+        if (
+            owner not in {"Character", "Controller", "Hotbar", "Bank Vault"}
+            and inventory.owner_id is not None
+        ):
             owner = f"{owner} #{inventory.owner_id}"
-        capacity = (
-            "unlimited slots"
-            if inventory.max_item_count is None or inventory.max_item_count < 0
-            else f"{inventory.max_item_count} slots"
-        )
+        if inventory.max_item_count is None or inventory.max_item_count < 0:
+            capacity = "unlimited slots"
+        elif inventory.max_item_count == 0:
+            capacity = "0 slots (no storage module)"
+        else:
+            capacity = f"{inventory.max_item_count} slots"
         return f"{owner} — {capacity} (inventory {inventory.inventory_id})"
 
     def _set_inventory_options(self, inventories: list[Inventory]) -> None:
@@ -2158,6 +2319,16 @@ class SaveEditorApp:
             for key, widget in self.progression_widgets.items():
                 widget.configure(state=tk.NORMAL)
                 self.progression_variables[key].set(str(prog_values[key]))
+        key_status = self.save.skill_tree_key_status(self.player_row_id)
+        if key_status is None:
+            self.skill_keys_text.set("Not stored in this save")
+            state = tk.DISABLED
+        else:
+            unlocked, total = key_status
+            self.skill_keys_text.set(f"{unlocked} / {total} unlocked")
+            state = tk.NORMAL if unlocked < total else tk.DISABLED
+        for button in self.unlock_all_skill_trees_buttons:
+            button.configure(state=state)
 
     def max_specializations(self) -> None:
         for (_track_type, name), (xp, level) in zip(
@@ -2372,6 +2543,27 @@ class SaveEditorApp:
         self._populate_stats()
         self.status_text.set("Applied character statistics in memory (not saved yet)")
 
+    def unlock_all_skill_trees(self) -> None:
+        if not self.save or self.player_row_id is None:
+            return
+        try:
+            unlocked_now, total = self.save.unlock_all_skill_trees(self.player_row_id)
+        except SaveError as exc:
+            messagebox.showerror("Could not unlock skill trees", str(exc))
+            return
+        self._populate_stats()
+        self._refresh_save_state()
+        if unlocked_now:
+            self.status_text.set(
+                f"Unlocked {unlocked_now} skill tree & capstone gates "
+                f"({total}/{total} unlocked, not saved yet)"
+            )
+        else:
+            messagebox.showinfo(
+                "Already unlocked",
+                f"All {total} skill tree and capstone gates are already unlocked.",
+            )
+
     def apply_specializations(self) -> None:
         if not self.save or self.player_row_id is None:
             messagebox.showinfo("Open a save", "Open a game.db file first.")
@@ -2447,6 +2639,7 @@ class SaveEditorApp:
                     record.stack_size,
                     record.quality_level,
                     durability_summary(record, catalog_item),
+                    capacity_summary(record),
                     "" if weight is None else _display_number(weight),
                     "" if weight is None else _display_number(weight * record.stack_size),
                 ),
@@ -2567,7 +2760,7 @@ class SaveEditorApp:
         if not self.inventory or self.inventory.max_item_volume is None:
             return True
         maximum = self.inventory.max_item_volume
-        if maximum < 0:
+        if maximum < 0 or (self.inventory.inventory_type == HOTBAR_INVENTORY_TYPE and maximum == 0):
             return True
         projected = self._projected_volume(template_id, quantity, replacing)
         if projected <= maximum:
@@ -2742,6 +2935,129 @@ class SaveEditorApp:
             f"{_display_number(maximum)} (not saved yet)"
         )
 
+    def edit_capacity(self) -> None:
+        if not self.save:
+            return
+        record = self._selected_inventory_item()
+        if not record:
+            messagebox.showinfo("Select an item", "Select an inventory item first.")
+            return
+        spec = item_capacity_spec(record.template_id)
+        if spec is not None:
+            kind = spec.kind
+            resource_type = record.fillable_type or spec.resource_type
+            raw_current = record.fillable_amount if kind == "fillable" else record.fuel_amount
+            current_val = 0.0 if raw_current is None else raw_current
+            max_val: float | None = spec.max_capacity
+            unit = spec.unit
+        elif record.fillable_amount is not None:
+            kind = "fillable"
+            resource_type = record.fillable_type
+            current_val = record.fillable_amount
+            max_val = None
+            unit = "mL"
+        elif record.fuel_amount is not None:
+            kind = "fuel"
+            resource_type = "Fuel"
+            current_val = record.fuel_amount
+            max_val = None
+            unit = ""
+        else:
+            messagebox.showinfo(
+                "Capacity unavailable",
+                "This item does not store water, blood, or fuel.",
+            )
+            return
+
+        max_hint = (
+            f"maximum {_display_number(max_val)}" if max_val is not None else "unknown maximum"
+        )
+        unit_suffix = f" {unit}" if unit else ""
+        value = simpledialog.askfloat(
+            "Change capacity",
+            f"Current {resource_type or 'capacity'} for {record.template_id} "
+            f"({max_hint}{unit_suffix}):",
+            initialvalue=current_val,
+            minvalue=0.0,
+            maxvalue=max_val if max_val is not None else 1_000_000.0,
+            parent=self.root,
+        )
+        if value is None:
+            return
+        try:
+            changed = self.save.update_item_fill_amount(
+                record.item_id,
+                value,
+                kind=kind,
+                resource_type=resource_type,
+                maximum=max_val,
+            )
+        except SaveError as exc:
+            messagebox.showerror("Could not change capacity", str(exc))
+            return
+        self._populate_inventory()
+        self._refresh_save_state()
+        if changed:
+            max_text = _display_number(max_val) if max_val is not None else "?"
+            self.status_text.set(
+                f"Changed {record.template_id} {resource_type or 'capacity'} to "
+                f"{_display_number(value)}/{max_text}{unit_suffix} (not saved yet)"
+            )
+        else:
+            self.status_text.set(f"{record.template_id} capacity unchanged")
+
+    def refill_to_max(self) -> None:
+        if not self.save or not self.inventory:
+            messagebox.showinfo("Open a save", "Open a game.db file first.")
+            return
+        records = self._selected_inventory_items()
+        if not records:
+            messagebox.showinfo("Select an item", "Select one or more inventory items first.")
+            return
+        refilled = 0
+        already_full = 0
+        skipped = 0
+        for record in records:
+            spec = item_capacity_spec(record.template_id)
+            if spec is None:
+                skipped += 1
+                continue
+            current = record.fillable_amount if spec.kind == "fillable" else record.fuel_amount
+            if current is not None and current >= spec.max_capacity:
+                already_full += 1
+                continue
+            try:
+                if self.save.update_item_fill_amount(
+                    record.item_id,
+                    spec.max_capacity,
+                    kind=spec.kind,
+                    resource_type=record.fillable_type or spec.resource_type,
+                    maximum=spec.max_capacity,
+                ):
+                    refilled += 1
+                else:
+                    already_full += 1
+            except SaveError as exc:
+                messagebox.showerror("Could not refill item", str(exc))
+                break
+        self._populate_inventory()
+        self._refresh_save_state()
+        if refilled:
+            notes = []
+            if already_full:
+                notes.append(f"{already_full} already full")
+            if skipped:
+                notes.append(f"{skipped} non-capacity")
+            suffix = f" ({', '.join(notes)})" if notes else ""
+            self.status_text.set(
+                f"Refilled {refilled} container item(s) to max{suffix} (not saved yet)"
+            )
+        else:
+            messagebox.showinfo(
+                "Nothing to refill",
+                "Selected item(s) are either already full or do not have a known max capacity.",
+            )
+
     def upgrade_to_max_grade(self) -> None:
         if not self.save or not self.inventory:
             messagebox.showinfo("Open a save", "Open a game.db file first.")
@@ -2810,6 +3126,163 @@ class SaveEditorApp:
             return
         self._populate_inventory()
         self.status_text.set(f"Removed {record.template_id} (not saved yet)")
+
+    def _refresh_inventory_presets(self, select: str | None = None) -> None:
+        self.inventory_presets = load_inventory_presets()
+        names = tuple(sorted(self.inventory_presets, key=str.casefold))
+        self.inventory_preset_selector.configure(values=names)
+        current = self.inventory_preset_choice.get()
+        if select and select in self.inventory_presets:
+            chosen = select
+        elif current in self.inventory_presets:
+            chosen = current
+        elif names:
+            chosen = names[0]
+        else:
+            chosen = ""
+        self.inventory_preset_choice.set(chosen)
+        self.delete_preset_button.configure(state=tk.NORMAL if names else tk.DISABLED)
+        self._refresh_save_state()
+
+    def save_inventory_preset_as(self) -> None:
+        if not self.save or not self.inventory:
+            messagebox.showinfo("Open a save", "Open a game.db file first.")
+            return
+        records = self._selected_inventory_items()
+        if records:
+            scope = f"{len(records)} selected item(s)"
+        else:
+            records = self.save.inventory_items(self.inventory.inventory_id)
+            scope = f"all {len(records)} item(s) in {self.inventory.owner_kind}"
+        if not records:
+            messagebox.showinfo("No items to save", "The selected inventory is empty.")
+            return
+        raw_name = simpledialog.askstring(
+            "Save Preset As",
+            f"Preset name for {scope}:",
+            parent=self.root,
+        )
+        if raw_name is None:
+            return
+        name = raw_name.strip()
+        if not name:
+            messagebox.showerror("Invalid preset name", "Enter a preset name.")
+            return
+        if name in self.inventory_presets and not messagebox.askyesno(
+            "Overwrite preset?", f"Replace existing preset '{name}'?"
+        ):
+            return
+        entries = serialize_inventory_preset_items(records)
+        try:
+            saved_name = save_inventory_preset(name, entries)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not save preset", str(exc))
+            return
+        self._refresh_inventory_presets(select=saved_name)
+        self.status_text.set(f"Saved preset '{saved_name}' ({len(entries)} item(s))")
+
+    def apply_inventory_preset(self) -> None:
+        if not self.save or not self.inventory:
+            messagebox.showinfo("Open a save", "Open a game.db file first.")
+            return
+        name = self.inventory_preset_choice.get()
+        entries = self.inventory_presets.get(name)
+        if not entries:
+            messagebox.showinfo("No preset selected", "Save or select an item preset first.")
+            return
+        current_items = self.save.inventory_items(self.inventory.inventory_id)
+        if self.inventory.max_item_count is not None and self.inventory.max_item_count >= 0:
+            free_slots = max(0, self.inventory.max_item_count - len(current_items))
+            if len(entries) > free_slots:
+                messagebox.showerror(
+                    "Not enough free slots",
+                    f"Preset '{name}' needs {len(entries)} slot(s), but "
+                    f"{self.inventory.owner_kind} has {free_slots} free.",
+                )
+                return
+
+        current_vol = 0.0
+        for record in current_items:
+            cat_item = catalog_item_for_template(self.catalog_by_id, record.template_id)
+            if cat_item:
+                current_vol += cat_item.item_size * record.stack_size
+        preset_vol = 0.0
+        for entry in entries:
+            tid = str(entry["template_id"]).strip()
+            qty = max(1, int(entry.get("stack_size", 1)))
+            cat_item = catalog_item_for_template(self.catalog_by_id, tid)
+            if cat_item:
+                preset_vol += cat_item.item_size * qty
+        projected = current_vol + preset_vol
+        max_vol = self.inventory.max_item_volume
+        if (
+            max_vol is not None
+            and max_vol >= 0
+            and not (self.inventory.inventory_type == HOTBAR_INVENTORY_TYPE and max_vol == 0)
+            and projected > max_vol
+            and not messagebox.askyesno(
+                "Inventory volume exceeded",
+                f"Adding preset '{name}' will use approximately {projected:g} of "
+                f"{max_vol:g} inventory volume (over-encumbered).\n\n"
+                f"Add all {len(entries)} item(s) anyway?",
+            )
+        ):
+            return
+
+        added = 0
+        for entry in entries:
+            template_id = str(entry["template_id"]).strip()
+            stack_size = max(1, int(entry.get("stack_size", 1)))
+            quality_level = max(0, int(entry.get("quality_level", 0)))
+            raw_stats = entry.get("stats")
+            stats: str | None = None
+            if isinstance(raw_stats, str):
+                try:
+                    if isinstance(json.loads(raw_stats), dict):
+                        stats = raw_stats
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    stats = None
+            if stats is None:
+                cat_item = catalog_item_for_template(self.catalog_by_id, template_id)
+                if cat_item is not None:
+                    stats = fresh_item_stats(
+                        cat_item, self.save.stats_for_template(template_id)
+                    )
+                else:
+                    stats = '{"FItemStackAndDurabilityStats":[[],{}]}'
+            try:
+                self.save.add_item(
+                    self.inventory.inventory_id,
+                    template_id,
+                    stack_size,
+                    stats,
+                    quality_level=quality_level,
+                )
+            except SaveError as exc:
+                messagebox.showerror("Could not add preset item", str(exc))
+                break
+            added += 1
+
+        self._populate_inventory()
+        self._refresh_save_state()
+        if added:
+            self.status_text.set(
+                f"Added {added} item(s) from preset '{name}' (not saved yet)"
+            )
+
+    def delete_selected_inventory_preset(self) -> None:
+        name = self.inventory_preset_choice.get()
+        if name not in self.inventory_presets:
+            return
+        if not messagebox.askyesno("Delete preset?", f"Delete item preset '{name}'?"):
+            return
+        try:
+            delete_inventory_preset(name)
+        except OSError as exc:
+            messagebox.showerror("Could not delete preset", str(exc))
+            return
+        self._refresh_inventory_presets()
+        self.status_text.set(f"Deleted preset '{name}'")
 
     def show_backups(self) -> None:
         if not self.save:
