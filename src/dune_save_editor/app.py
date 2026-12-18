@@ -24,7 +24,6 @@ from dune_save_editor.dialogs import (
     BackupsDialog,
     ModsDialog,
     ScrollFrame,
-    WaterStorageDialog,
     tip,
 )
 from dune_save_editor.loadouts import (
@@ -52,6 +51,7 @@ from dune_save_editor.research import (
 from dune_save_editor.save_file import (
     HOTBAR_INVENTORY_TYPE,
     MAX_BLUEPRINT_USES,
+    MAX_WATER_STORAGE_AMOUNT,
     DuneSave,
     Inventory,
     InventoryItem,
@@ -634,6 +634,7 @@ class SaveEditorApp:
         self.navigation = ttk.Notebook(self.root)
         pages = (
             ("Inventory", 12, (720, 420), self._build_inventory_page),
+            ("Water Storage", 12, (700, 420), self._build_water_storage_page),
             ("Character", 16, None, self._build_stats_page),
             ("Specializations", 16, None, self._build_specializations_page),
             ("Factions", 16, None, self._build_factions_page),
@@ -732,17 +733,6 @@ class SaveEditorApp:
             textvariable=self.inventory_weight_text,
             style="Muted.TLabel",
         ).pack(side=tk.RIGHT, padx=(8, 8))
-        self.water_storage_button = ttk.Button(
-            selector,
-            text="Water Storage…",
-            command=self.show_water_storage,
-            state=tk.DISABLED,
-        )
-        self.water_storage_button.pack(side=tk.RIGHT, padx=(0, 8))
-        tip(
-            self.water_storage_button,
-            "View and edit stored water (mL) in vehicle water storage modules and base cisterns.",
-        )
         self.inventory_selector = ttk.Combobox(
             selector,
             textvariable=self.inventory_choice,
@@ -1080,6 +1070,172 @@ class SaveEditorApp:
         self.inventory_columns_button.configure(
             text=f"Columns ({len(visible)}/{len(INVENTORY_COLUMN_DEFINITIONS)})"
         )
+
+    def _build_water_storage_page(self, parent: ttk.Frame) -> None:
+        ttk.Label(
+            parent,
+            text=(
+                "Stored water (mL) in installed vehicle water storage modules and owned base "
+                "water towers and cisterns. Select one or more rows to set their stored water."
+            ),
+            style="Intro.TLabel",
+            wraplength=950,
+        ).pack(anchor=tk.W, pady=(0, 10))
+
+        actions = ttk.Frame(parent)
+        actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.set_water_storage_button = ttk.Button(
+            actions,
+            text="Set Water (mL)…",
+            command=self.edit_selected_water_storage,
+            style="Accent.TButton",
+            state=tk.DISABLED,
+        )
+        self.set_water_storage_button.pack(side=tk.LEFT)
+        tip(
+            self.set_water_storage_button,
+            "Set stored water (mL) for the selected vehicle water module(s) or base cistern(s).",
+        )
+        self.water_storage_summary = tk.StringVar(value="Open a save to load water storages.")
+        ttk.Label(
+            actions,
+            textvariable=self.water_storage_summary,
+            style="Muted.TLabel",
+        ).pack(side=tk.RIGHT)
+
+        table = ttk.Frame(parent)
+        table.pack(fill=tk.BOTH, expand=True)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        columns = ("source", "owner", "module", "grade", "water")
+        self.water_storage_tree = ttk.Treeview(
+            table, columns=columns, show="headings", selectmode="extended"
+        )
+        for column, label, width, anchor in (
+            ("source", "Type", 85, tk.W),
+            ("owner", "Owner", 210, tk.W),
+            ("module", "Module / Structure", 280, tk.W),
+            ("grade", "Grade", 65, tk.CENTER),
+            ("water", "Stored Water (mL)", 140, tk.E),
+        ):
+            self.water_storage_tree.heading(
+                column,
+                text=label,
+                command=lambda c=column: self._sort_tree(self.water_storage_tree, c),
+            )
+            self.water_storage_tree.column(
+                column,
+                width=width,
+                minwidth=width,
+                stretch=column == "module",
+                anchor=anchor,
+            )
+        scrollbar = ttk.Scrollbar(
+            table, orient=tk.VERTICAL, command=self.water_storage_tree.yview
+        )
+        self.water_storage_tree.configure(yscrollcommand=scrollbar.set)
+        self.water_storage_tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.water_storage_tree.bind(
+            "<Double-1>", lambda _event: self.edit_selected_water_storage()
+        )
+        self.water_storage_rows: dict[str, WaterStorage] = {}
+
+    def _populate_water_storages(
+        self, selected_key: tuple[str, int] | None = None
+    ) -> None:
+        for row_id in self.water_storage_tree.get_children():
+            self.water_storage_tree.delete(row_id)
+        self.water_storage_rows.clear()
+        if not self.save or self.player_row_id is None:
+            self.water_storages = []
+            self.water_storage_summary.set("Open a save to load water storages.")
+            self.set_water_storage_button.configure(state=tk.DISABLED)
+            return
+
+        records = self.save.water_storages(self.player_row_id)
+        self.water_storages = records
+        total_water = 0
+        focus_row: str | None = None
+        for record in records:
+            total_water += record.water_stored
+            source_label = "Vehicle" if record.source_kind == "vehicle_module" else "Base"
+            owner_label = f"{record.owner_kind} #{record.owner_id}"
+            found_item = self.catalog_by_id.get(record.module_template_id.casefold())
+            module_label = found_item.display_name if found_item else record.module_template_id
+            grade_label = str(record.quality_level) if record.quality_level else "—"
+            row_id = self.water_storage_tree.insert(
+                "",
+                tk.END,
+                values=(
+                    source_label,
+                    owner_label,
+                    module_label,
+                    grade_label,
+                    f"{record.water_stored:,}",
+                ),
+            )
+            self.water_storage_rows[row_id] = record
+            if selected_key == (record.source_kind, record.storage_id):
+                focus_row = row_id
+
+        if records:
+            target = focus_row or self.water_storage_tree.get_children()[0]
+            self.water_storage_tree.selection_set(target)
+            self.water_storage_tree.focus(target)
+            self.set_water_storage_button.configure(state=tk.NORMAL)
+            self.water_storage_summary.set(
+                f"{len(records):,} water storage(s) • Total: {total_water:,} mL"
+            )
+        else:
+            self.set_water_storage_button.configure(state=tk.DISABLED)
+            self.water_storage_summary.set("No vehicle or base water storage found in this save.")
+        self._sort_tree(self.water_storage_tree)
+
+    def edit_selected_water_storage(self) -> None:
+        if not self.save or self.player_row_id is None:
+            messagebox.showinfo("No save open", "Open a save first.")
+            return
+        records = [
+            self.water_storage_rows[row_id]
+            for row_id in self.water_storage_tree.selection()
+            if row_id in self.water_storage_rows
+        ]
+        if not records:
+            messagebox.showinfo(
+                "Select water storage",
+                "Select one or more vehicle water modules or base cisterns first.",
+            )
+            return
+        first = records[0]
+        label = (
+            f"{first.owner_kind} #{first.owner_id}"
+            if len(records) == 1
+            else f"{len(records)} water storages"
+        )
+        value = simpledialog.askinteger(
+            "Set stored water",
+            f"Stored water (mL) for {label}:",
+            initialvalue=first.water_stored,
+            minvalue=0,
+            maxvalue=MAX_WATER_STORAGE_AMOUNT,
+            parent=self.root,
+        )
+        if value is None:
+            return
+        changed = 0
+        for record in records:
+            try:
+                if self.save.update_water_storage(record, value):
+                    changed += 1
+            except SaveError as exc:
+                messagebox.showerror("Could not update water storage", str(exc))
+                break
+        self._populate_water_storages(selected_key=(first.source_kind, first.storage_id))
+        if changed:
+            self.status_text.set(
+                f"Updated {changed} water storage(s) to {value:,} mL (not saved yet)"
+            )
 
     def _build_stats_page(self, parent: ttk.Frame) -> None:
         ttk.Label(
@@ -2228,13 +2384,13 @@ class SaveEditorApp:
         self.save = opened
         self.player_row_id = players[0].row_id
         self.water_storages = water_storages
-        self._refresh_water_storage_button()
         self._set_inventory_options(inventories)
         path = str(opened.path)
         self.path_text.set(path if len(path) <= 56 else f"…{path[-55:]}")
         if self.welcome.winfo_manager():
             self.welcome.pack_forget()
             self.navigation.pack(fill=tk.BOTH, expand=True)
+        self._populate_water_storages()
         self._populate_stats()
         self._populate_specializations()
         self._populate_factions()
@@ -2246,18 +2402,6 @@ class SaveEditorApp:
             f"{len(carried)} carried, {len(hotbar)} hotbar, "
             f"{len(vehicles)} vehicle, and {len(storages)} storage inventories{water_note}"
         )
-
-    def _refresh_water_storage_button(self) -> None:
-        if self.save and self.player_row_id is not None:
-            self.water_storages = self.save.water_storages(self.player_row_id)
-        else:
-            self.water_storages = []
-        if self.water_storages:
-            self.water_storage_button.configure(
-                text=f"Water Storage ({len(self.water_storages)})…", state=tk.NORMAL
-            )
-        else:
-            self.water_storage_button.configure(text="Water Storage…", state=tk.DISABLED)
 
     @staticmethod
     def _inventory_label(inventory: Inventory, *, has_water_storage: bool = False) -> str:
@@ -3332,21 +3476,6 @@ class SaveEditorApp:
             return
         self._refresh_inventory_presets()
         self.status_text.set(f"Deleted preset '{name}'")
-
-    def show_water_storage(self) -> None:
-        if not self.save or self.player_row_id is None:
-            messagebox.showinfo("No save open", "Open a save first.")
-            return
-
-        def names(key: str) -> str:
-            found = self.catalog_by_id.get(key.casefold())
-            return found.display_name if found else key
-
-        def on_change() -> None:
-            self._refresh_water_storage_button()
-            self.status_text.set("Updated stored water in memory (not saved yet)")
-
-        WaterStorageDialog(self.root, self.save, self.player_row_id, names, on_change)
 
     def show_backups(self) -> None:
         if not self.save:
