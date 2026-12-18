@@ -19,7 +19,14 @@ from dune_save_editor.catalog import (
     item_capacity_spec,
     load_catalog,
 )
-from dune_save_editor.dialogs import DARK_COLORS, BackupsDialog, ModsDialog, ScrollFrame, tip
+from dune_save_editor.dialogs import (
+    DARK_COLORS,
+    BackupsDialog,
+    ModsDialog,
+    ScrollFrame,
+    WaterStorageDialog,
+    tip,
+)
 from dune_save_editor.loadouts import (
     delete_inventory_preset,
     load_augment_catalog,
@@ -50,6 +57,7 @@ from dune_save_editor.save_file import (
     InventoryItem,
     JourneyState,
     SaveError,
+    WaterStorage,
 )
 from dune_save_editor.save_locations import detect_save_locations
 from dune_save_editor.specialization import load_specialization_catalog, total_bonuses
@@ -225,6 +233,7 @@ class SaveEditorApp:
         self.player_row_id: int | None = None
         self.inventory: Inventory | None = None
         self.inventories: list[Inventory] = []
+        self.water_storages: list[WaterStorage] = []
         self.inventory_choices: dict[str, Inventory] = {}
         self.inventory_rows: dict[str, InventoryItem] = {}
         self.catalog = load_catalog()
@@ -723,6 +732,17 @@ class SaveEditorApp:
             textvariable=self.inventory_weight_text,
             style="Muted.TLabel",
         ).pack(side=tk.RIGHT, padx=(8, 8))
+        self.water_storage_button = ttk.Button(
+            selector,
+            text="Water Storage…",
+            command=self.show_water_storage,
+            state=tk.DISABLED,
+        )
+        self.water_storage_button.pack(side=tk.RIGHT, padx=(0, 8))
+        tip(
+            self.water_storage_button,
+            "View and edit stored water (mL) in vehicle water storage modules and base cisterns.",
+        )
         self.inventory_selector = ttk.Combobox(
             selector,
             textvariable=self.inventory_choice,
@@ -2195,6 +2215,7 @@ class SaveEditorApp:
             hotbar = opened.hotbar_inventories(players[0].row_id)
             vehicles = opened.vehicle_inventories(players[0].row_id)
             storages = opened.storage_inventories(players[0].row_id)
+            water_storages = opened.water_storages(players[0].row_id)
             inventories = [*carried, *hotbar, *vehicles, *storages]
             if not inventories:
                 raise SaveError("No editable item-storage inventory was found for the player")
@@ -2206,6 +2227,8 @@ class SaveEditorApp:
             self.save.close()
         self.save = opened
         self.player_row_id = players[0].row_id
+        self.water_storages = water_storages
+        self._refresh_water_storage_button()
         self._set_inventory_options(inventories)
         path = str(opened.path)
         self.path_text.set(path if len(path) <= 56 else f"…{path[-55:]}")
@@ -2217,14 +2240,27 @@ class SaveEditorApp:
         self._populate_factions()
         self._populate_quests()
         self._refresh_research()
+        water_note = f", and {len(water_storages)} water storage(s)" if water_storages else ""
         self.status_text.set(
             f"Opened {opened.path.name} — player {players[0].character_name} — "
             f"{len(carried)} carried, {len(hotbar)} hotbar, "
-            f"{len(vehicles)} vehicle, and {len(storages)} storage inventories"
+            f"{len(vehicles)} vehicle, and {len(storages)} storage inventories{water_note}"
         )
 
+    def _refresh_water_storage_button(self) -> None:
+        if self.save and self.player_row_id is not None:
+            self.water_storages = self.save.water_storages(self.player_row_id)
+        else:
+            self.water_storages = []
+        if self.water_storages:
+            self.water_storage_button.configure(
+                text=f"Water Storage ({len(self.water_storages)})…", state=tk.NORMAL
+            )
+        else:
+            self.water_storage_button.configure(text="Water Storage…", state=tk.DISABLED)
+
     @staticmethod
-    def _inventory_label(inventory: Inventory) -> str:
+    def _inventory_label(inventory: Inventory, *, has_water_storage: bool = False) -> str:
         owner = inventory.owner_kind
         if (
             owner not in {"Character", "Controller", "Hotbar", "Bank Vault"}
@@ -2234,15 +2270,28 @@ class SaveEditorApp:
         if inventory.max_item_count is None or inventory.max_item_count < 0:
             capacity = "unlimited slots"
         elif inventory.max_item_count == 0:
-            capacity = "0 slots (no storage module)"
+            capacity = (
+                "0 item slots (Water Storage)"
+                if has_water_storage
+                else "0 slots (no storage module)"
+            )
         else:
             capacity = f"{inventory.max_item_count} slots"
         return f"{owner} — {capacity} (inventory {inventory.inventory_id})"
 
     def _set_inventory_options(self, inventories: list[Inventory]) -> None:
         self.inventories = inventories
+        water_vehicle_ids = {
+            ws.owner_id for ws in self.water_storages if ws.source_kind == "vehicle_module"
+        }
         self.inventory_choices = {
-            self._inventory_label(inventory): inventory for inventory in inventories
+            self._inventory_label(
+                inventory,
+                has_water_storage=(
+                    inventory.owner_id is not None and inventory.owner_id in water_vehicle_ids
+                ),
+            ): inventory
+            for inventory in inventories
         }
         labels = tuple(self.inventory_choices)
         self.inventory_selector.configure(values=labels, state="readonly")
@@ -3283,6 +3332,21 @@ class SaveEditorApp:
             return
         self._refresh_inventory_presets()
         self.status_text.set(f"Deleted preset '{name}'")
+
+    def show_water_storage(self) -> None:
+        if not self.save or self.player_row_id is None:
+            messagebox.showinfo("No save open", "Open a save first.")
+            return
+
+        def names(key: str) -> str:
+            found = self.catalog_by_id.get(key.casefold())
+            return found.display_name if found else key
+
+        def on_change() -> None:
+            self._refresh_water_storage_button()
+            self.status_text.set("Updated stored water in memory (not saved yet)")
+
+        WaterStorageDialog(self.root, self.save, self.player_row_id, names, on_change)
 
     def show_backups(self) -> None:
         if not self.save:

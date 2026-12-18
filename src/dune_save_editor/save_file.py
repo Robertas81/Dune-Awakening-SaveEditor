@@ -51,6 +51,7 @@ EDITABLE_INVENTORY_TYPES = frozenset(
 )
 MAX_BLUEPRINT_USES = 9999
 MAX_BLUEPRINT_QUALITY = 5
+MAX_WATER_STORAGE_AMOUNT = 10_000_000
 SKILL_TREE_KEY_TAGS: tuple[str, ...] = (
     '(TagName="Skills.Key.BeneGesserit1")',
     '(TagName="Skills.Key.BeneGesserit2")',
@@ -123,6 +124,17 @@ class Inventory:
     max_item_volume: float | None
     owner_kind: str
     owner_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WaterStorage:
+    source_kind: str  # "vehicle_module" or "placeable"
+    storage_id: int  # vehicle_modules.id or fgl_entities.entity_id
+    owner_kind: str
+    owner_id: int
+    module_template_id: str
+    quality_level: int
+    water_stored: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1167,22 +1179,18 @@ class DuneSave:
             words.append(current)
         return " ".join(words) or "Vehicle"
 
-    def vehicle_inventories(self, player_row_id: int) -> list[Inventory]:
-        """Return inventories belonging to the selected player's owned or backed-up vehicles."""
-        required = {
-            "vehicles": {"id"},
-            "actors": {"id", "class"},
-        }
-        if any(not self._table_has_columns(table, columns) for table, columns in required.items()):
+    def _owned_vehicle_ids(self, player_row_id: int) -> list[int]:
+        if not (
+            self._table_has_columns("vehicles", {"id"})
+            and self._table_has_columns("actors", {"id", "class"})
+        ):
             return []
-
         has_rank = self._table_has_columns(
             "permission_actor_rank", {"permission_actor_id", "player_id"}
         )
         has_backup = self._table_has_columns("backup_vehicles", {"character_id", "vehicle_id"})
         if not has_rank and not has_backup:
             return []
-        has_perm_actor = self._table_has_columns("permission_actor", {"actor_id", "actor_name"})
 
         actor_ids = self._player_actor_ids(player_row_id)
         possible_player_ids = sorted({player_row_id, *actor_ids.values()})
@@ -1205,10 +1213,14 @@ class DuneSave:
                     (player_row_id,),
                 )
             )
-        if not owned_vehicle_ids:
-            return []
+        return sorted(owned_vehicle_ids)
 
-        id_list = sorted(owned_vehicle_ids)
+    def vehicle_inventories(self, player_row_id: int) -> list[Inventory]:
+        """Return inventories belonging to the selected player's owned or backed-up vehicles."""
+        id_list = self._owned_vehicle_ids(player_row_id)
+        if not id_list:
+            return []
+        has_perm_actor = self._table_has_columns("permission_actor", {"actor_id", "actor_name"})
         id_placeholders = ", ".join("?" for _ in id_list)
         perm_select = "coalesce(pa.actor_name, '')" if has_perm_actor else "''"
         perm_join = (
@@ -1255,6 +1267,8 @@ class DuneSave:
             (("spicesilo",), "Small Storage Container"),
             (("medicalcontainer",), "Medical Storage Bin"),
             (("storagecontainer",), "Storage Container"),
+            (("watertower",), "Water Tower"),
+            (("watercistern", "cistern"), "Water Cistern"),
             (("isotopegenerator",), "Isotope Generator"),
             (("spicegenerator",), "Spice Generator"),
             (("generator",), "Fuel-Powered Generator"),
@@ -1287,40 +1301,14 @@ class DuneSave:
             words.append(current)
         return " ".join(words) or "Storage Container"
 
-    def storage_inventories(self, player_row_id: int) -> list[Inventory]:
-        """Return bank vault and base placeable storage inventories owned by the player."""
-        inventories: list[Inventory] = []
-        bank_rows = self._db.execute(
-            """
-            SELECT inv.id, inv.inventory_type, inv.max_item_count, inv.max_item_volume,
-                   inv.actor_id
-            FROM player_state AS ps
-            JOIN inventories AS inv
-              ON inv.actor_id IN (ps.player_pawn_id, ps.player_controller_id)
-            WHERE ps.id = ?
-              AND inv.inventory_type = ?
-              AND (inv.max_item_count IS NULL OR inv.max_item_count != 0)
-            ORDER BY CASE WHEN inv.actor_id = ps.player_pawn_id THEN 0 ELSE 1 END, inv.id
-            """,
-            (player_row_id, BANK_INVENTORY_TYPE),
-        ).fetchall()
-        for row in bank_rows:
-            inventories.append(
-                Inventory(
-                    inventory_id=int(row[0]),
-                    inventory_type=int(row[1]),
-                    max_item_count=None if row[2] is None else int(row[2]),
-                    max_item_volume=None if row[3] is None else float(row[3]),
-                    owner_kind="Bank Vault",
-                    owner_id=int(row[4]),
-                )
-            )
-
+    def _placeable_ownership_query(
+        self, player_row_id: int
+    ) -> tuple[str, list[Any], str, str, str, str] | None:
         if not (
             self._table_has_columns("placeables", {"id"})
             and self._table_has_columns("actors", {"id", "class"})
         ):
-            return inventories
+            return None
 
         actor_ids = self._player_actor_ids(player_row_id)
         possible_player_ids = sorted({player_row_id, *actor_ids.values()})
@@ -1355,9 +1343,8 @@ class DuneSave:
                 f"WHERE r.player_id IN ({placeholders}))"
             )
             params.extend(possible_player_ids)
-
         if not ownership_clauses:
-            return inventories
+            return None
 
         building_select = "coalesce(p.building_type, '')" if has_building_type else "''"
         perm_select = "coalesce(pa.actor_name, '')" if has_perm_actor else "''"
@@ -1365,6 +1352,48 @@ class DuneSave:
             "LEFT JOIN permission_actor AS pa ON pa.actor_id = p.id" if has_perm_actor else ""
         )
         hologram_filter = "AND coalesce(p.is_hologram, 0) = 0" if has_is_hologram else ""
+        return (
+            " OR ".join(ownership_clauses),
+            params,
+            building_select,
+            perm_select,
+            perm_join,
+            hologram_filter,
+        )
+
+    def storage_inventories(self, player_row_id: int) -> list[Inventory]:
+        """Return bank vault and base placeable storage inventories owned by the player."""
+        inventories: list[Inventory] = []
+        bank_rows = self._db.execute(
+            """
+            SELECT inv.id, inv.inventory_type, inv.max_item_count, inv.max_item_volume,
+                   inv.actor_id
+            FROM player_state AS ps
+            JOIN inventories AS inv
+              ON inv.actor_id IN (ps.player_pawn_id, ps.player_controller_id)
+            WHERE ps.id = ?
+              AND inv.inventory_type = ?
+              AND (inv.max_item_count IS NULL OR inv.max_item_count != 0)
+            ORDER BY CASE WHEN inv.actor_id = ps.player_pawn_id THEN 0 ELSE 1 END, inv.id
+            """,
+            (player_row_id, BANK_INVENTORY_TYPE),
+        ).fetchall()
+        for row in bank_rows:
+            inventories.append(
+                Inventory(
+                    inventory_id=int(row[0]),
+                    inventory_type=int(row[1]),
+                    max_item_count=None if row[2] is None else int(row[2]),
+                    max_item_volume=None if row[3] is None else float(row[3]),
+                    owner_kind="Bank Vault",
+                    owner_id=int(row[4]),
+                )
+            )
+
+        query_parts = self._placeable_ownership_query(player_row_id)
+        if query_parts is None:
+            return inventories
+        where_sql, params, building_select, perm_select, perm_join, hologram_filter = query_parts
         types = (
             BACKPACK_INVENTORY_TYPE,
             PLACEABLE_FUEL_INVENTORY_TYPE,
@@ -1382,7 +1411,7 @@ class DuneSave:
             JOIN actors AS a ON a.id = p.id
             JOIN inventories AS inv ON inv.actor_id = p.id
             {perm_join}
-            WHERE ({' OR '.join(ownership_clauses)})
+            WHERE ({where_sql})
               {hologram_filter}
               AND inv.inventory_type IN ({type_placeholders})
               AND coalesce(inv.max_item_count, 0) > 0
@@ -1407,6 +1436,207 @@ class DuneSave:
                 )
             )
         return inventories
+
+    def water_storages(self, player_row_id: int) -> list[WaterStorage]:
+        """Return installed vehicle water storage modules and owned base water containers."""
+        storages: list[WaterStorage] = []
+        id_list = self._owned_vehicle_ids(player_row_id)
+        if id_list and self._table_has_columns(
+            "vehicle_modules", {"id", "vehicle_id", "template_id", "stats", "quality_level"}
+        ):
+            has_perm_actor = self._table_has_columns(
+                "permission_actor", {"actor_id", "actor_name"}
+            )
+            id_placeholders = ", ".join("?" for _ in id_list)
+            perm_select = "coalesce(pa.actor_name, '')" if has_perm_actor else "''"
+            perm_join = (
+                "LEFT JOIN permission_actor AS pa ON pa.actor_id = v.id"
+                if has_perm_actor
+                else ""
+            )
+            rows = self._db.execute(
+                f"""
+                SELECT vm.id, vm.vehicle_id, vm.template_id, vm.quality_level,
+                       json(vm.stats), coalesce(a.class, ''), {perm_select}
+                FROM vehicle_modules AS vm
+                JOIN vehicles AS v ON v.id = vm.vehicle_id
+                JOIN actors AS a ON a.id = v.id
+                {perm_join}
+                WHERE vm.vehicle_id IN ({id_placeholders})
+                  AND lower(vm.template_id) LIKE '%waterstorage%'
+                ORDER BY vm.vehicle_id, vm.id
+                """,
+                id_list,
+            ).fetchall()
+            for row in rows:
+                water_amount = 0
+                try:
+                    stats_payload = json.loads(row[4]) if row[4] else {}
+                    water_struct = stats_payload.get("FVehicleModuleWaterStorageStats")
+                    if (
+                        isinstance(water_struct, list)
+                        and len(water_struct) > 1
+                        and isinstance(water_struct[1], dict)
+                    ):
+                        raw_water = water_struct[1].get("CurrentWater", 0)
+                        if isinstance(raw_water, (int, float)) and not isinstance(raw_water, bool):
+                            water_amount = max(0, round(float(raw_water)))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    water_amount = 0
+                storages.append(
+                    WaterStorage(
+                        source_kind="vehicle_module",
+                        storage_id=int(row[0]),
+                        owner_kind=self._vehicle_name(str(row[5]), str(row[6])),
+                        owner_id=int(row[1]),
+                        module_template_id=str(row[2]),
+                        quality_level=int(row[3]),
+                        water_stored=water_amount,
+                    )
+                )
+
+        query_parts = self._placeable_ownership_query(player_row_id)
+        if (
+            query_parts is not None
+            and self._table_has_columns("actor_fgl_entities", {"actor_id", "entity_id"})
+            and self._table_has_columns("fgl_entities", {"entity_id", "components"})
+        ):
+            where_sql, params, building_select, perm_select, perm_join, hologram_filter = (
+                query_parts
+            )
+            rows = self._db.execute(
+                f"""
+                SELECT DISTINCT fe.entity_id, p.id, {building_select},
+                       coalesce(a.class, ''), {perm_select}, json(fe.components)
+                FROM placeables AS p
+                JOIN actors AS a ON a.id = p.id
+                JOIN actor_fgl_entities AS afe ON afe.actor_id = p.id
+                JOIN fgl_entities AS fe ON fe.entity_id = afe.entity_id
+                {perm_join}
+                WHERE ({where_sql})
+                  {hologram_filter}
+                ORDER BY p.id, fe.entity_id
+                """,
+                params,
+            ).fetchall()
+            for row in rows:
+                try:
+                    components = json.loads(row[5]) if row[5] else {}
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(components, dict):
+                    continue
+                water_comp = components.get("FWaterStorageComponent")
+                if (
+                    not isinstance(water_comp, list)
+                    or len(water_comp) < 2
+                    or not isinstance(water_comp[1], dict)
+                ):
+                    continue
+                raw_water = water_comp[1].get("m_WaterStored", 0)
+                water_amount = (
+                    max(0, round(float(raw_water)))
+                    if isinstance(raw_water, (int, float)) and not isinstance(raw_water, bool)
+                    else 0
+                )
+                building_type = str(row[2])
+                owner_kind = self._storage_name(building_type, str(row[3]), str(row[4]))
+                storages.append(
+                    WaterStorage(
+                        source_kind="placeable",
+                        storage_id=int(row[0]),
+                        owner_kind=owner_kind,
+                        owner_id=int(row[1]),
+                        module_template_id=building_type or owner_kind,
+                        quality_level=0,
+                        water_stored=water_amount,
+                    )
+                )
+        return storages
+
+    def update_water_storage(self, storage: WaterStorage, water_stored: int) -> bool:
+        """Set stored water (mL) for a vehicle water module or base water container."""
+        if isinstance(water_stored, bool) or not isinstance(water_stored, int):
+            raise InventoryError(
+                f"Water amount must be a whole number between 0 and {MAX_WATER_STORAGE_AMOUNT:,}"
+            )
+        if not 0 <= water_stored <= MAX_WATER_STORAGE_AMOUNT:
+            raise InventoryError(
+                f"Water amount must be between 0 and {MAX_WATER_STORAGE_AMOUNT:,}"
+            )
+
+        if storage.source_kind == "vehicle_module":
+            row = self._db.execute(
+                "SELECT json(stats) FROM vehicle_modules WHERE id = ?",
+                (storage.storage_id,),
+            ).fetchone()
+            if not row:
+                raise InventoryError("Water storage module no longer exists")
+            try:
+                payload = json.loads(row[0]) if row[0] else {}
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise InventoryError("Water storage module data is invalid") from exc
+            if not isinstance(payload, dict):
+                raise InventoryError("Water storage module data has an unsupported structure")
+            existing = payload.get("FVehicleModuleWaterStorageStats")
+            meta = existing[0] if isinstance(existing, list) and existing else []
+            has_details = (
+                isinstance(existing, list)
+                and len(existing) > 1
+                and isinstance(existing[1], dict)
+            )
+            details = dict(existing[1]) if has_details else {}
+            current = details.get("CurrentWater", 0)
+            if current == water_stored and ("CurrentWater" in details or water_stored == 0):
+                return False
+            details["CurrentWater"] = water_stored
+            payload["FVehicleModuleWaterStorageStats"] = [meta, details]
+            encoded = json.dumps(payload, separators=(",", ":"))
+            with self._db:
+                cursor = self._db.execute(
+                    "UPDATE vehicle_modules SET stats = jsonb(?) WHERE id = ?",
+                    (encoded, storage.storage_id),
+                )
+            if cursor.rowcount != 1:
+                raise InventoryError("Water storage module no longer exists")
+            self.dirty = True
+            return True
+
+        if storage.source_kind == "placeable":
+            row = self._db.execute(
+                "SELECT json(components) FROM fgl_entities WHERE entity_id = ?",
+                (storage.storage_id,),
+            ).fetchone()
+            if not row:
+                raise InventoryError("Water storage placeable no longer exists")
+            try:
+                components = json.loads(row[0]) if row[0] else {}
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise InventoryError("Water storage placeable data is invalid") from exc
+            water_comp = (
+                components.get("FWaterStorageComponent") if isinstance(components, dict) else None
+            )
+            if (
+                not isinstance(water_comp, list)
+                or len(water_comp) < 2
+                or not isinstance(water_comp[1], dict)
+            ):
+                raise InventoryError("This placeable does not store editable water data")
+            if water_comp[1].get("m_WaterStored", 0) == water_stored:
+                return False
+            water_comp[1]["m_WaterStored"] = water_stored
+            encoded = json.dumps(components, separators=(",", ":"))
+            with self._db:
+                cursor = self._db.execute(
+                    "UPDATE fgl_entities SET components = jsonb(?) WHERE entity_id = ?",
+                    (encoded, storage.storage_id),
+                )
+            if cursor.rowcount != 1:
+                raise InventoryError("Water storage placeable no longer exists")
+            self.dirty = True
+            return True
+
+        raise InventoryError(f"Unsupported water storage type: {storage.source_kind}")
 
     def inventory_items(self, inventory_id: int) -> list[InventoryItem]:
         rows = self._db.execute(

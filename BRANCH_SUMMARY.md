@@ -22,9 +22,10 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
   - Added `all_quests_completion_plan()` to group all unfinished leaf quest objectives by `reset_group` while keeping parent questlines untouched for the game to close and excluding already-completed or batch-completed nodes from `reveal_ids`.
   - Added the **Complete All Quests** button and `_complete_all_quests()` handler (with confirmation prompt and dynamic enabled/disabled state) to the Quests tab.
   - Added `DuneSave.active_contracts()` and `DuneSave.clear_active_contracts()` plus the **Clear Active Contracts** button on the Quests tab to remove active `ContractItem` entries from `inventory_type = 29` and reset `ContractsCoordinatorComponent.m_TrackedContractItemUid`.
-- **Base Storage Containers, Bank Vault, Hotbar & Backed-up Vehicles** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py)):
+- **Base Storage Containers, Bank Vault, Hotbar, Water Storages & Vehicles** ([`save_file.py`](src/dune_save_editor/save_file.py), [`dialogs.py`](src/dune_save_editor/dialogs.py), [`app.py`](src/dune_save_editor/app.py)):
   - Expanded `EDITABLE_INVENTORY_TYPES` and `_inventory_limits()` to support Hotbar (`inventory_type = 15`), Bank Vault (`30`), base storage containers (`4`), and fuel/sub-fief placeables (`3`) alongside backpack/vehicle inventories (`0`).
-  - Added `DuneSave.hotbar_inventories()` and `DuneSave.storage_inventories()` (Bank Vault + non-hologram player-owned `placeables` via `last_placed_by_player_id`, `permission_actor_rank`, or sub-fief `owner_entity_id`) with `_storage_name()`.
+  - Added `DuneSave.hotbar_inventories()`, `_owned_vehicle_ids()`, `_placeable_ownership_query()`, and `DuneSave.storage_inventories()` (Bank Vault + non-hologram player-owned `placeables` via `last_placed_by_player_id`, `permission_actor_rank`, or sub-fief `owner_entity_id`) with `_storage_name()`.
+  - Added `WaterStorage`, `DuneSave.water_storages()`, `DuneSave.update_water_storage()`, and `WaterStorageDialog` (**Water Storage…** on Inventory tab) to view and edit stored water (mL) for installed vehicle water storage modules (`FVehicleModuleWaterStorageStats.CurrentWater` in `vehicle_modules`) and owned base cisterns/water towers (`FWaterStorageComponent.m_WaterStored` in `fgl_entities`), and label 0-item-slot vehicles that have water storage as `0 item slots (Water Storage)`.
   - Updated `DuneSave.vehicle_inventories()` to also include `backup_vehicles`, recognize `lightornithopter` / `mediumornithopter` / `treadwheel`, and display 0-slot owned vehicles (`0 slots (no storage module)`).
 - **Water, Blood & Fuel Item Capacities + Refill to Max** ([`catalog.py`](src/dune_save_editor/catalog.py), [`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py)):
   - Added `ItemCapacitySpec`, `ITEM_CAPACITIES`, and `item_capacity_spec()` covering water literjons, blood sacks, and vehicle fuel cells.
@@ -60,4 +61,4 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 ## Tests & Verification
 
 - Added unit and integration tests in [`tests/test_app.py`](tests/test_app.py), [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **88 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and Tkinter UI geometry/smoke checks.
+- Verified **89 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and Tkinter UI geometry/smoke checks.

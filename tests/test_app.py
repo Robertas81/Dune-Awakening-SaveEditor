@@ -237,3 +237,10 @@ def test_inventory_label_handles_storage_bank_and_zero_slot_vehicle():
         SaveEditorApp._inventory_label(Inventory(135, 0, 0, 0.0, "Scout Ornithopter", 170))
         == "Scout Ornithopter #170 — 0 slots (no storage module) (inventory 135)"
     )
+    assert (
+        SaveEditorApp._inventory_label(
+            Inventory(534, 0, 0, 0.0, "Assault Ornithopter", 592),
+            has_water_storage=True,
+        )
+        == "Assault Ornithopter #592 — 0 item slots (Water Storage) (inventory 534)"
+    )

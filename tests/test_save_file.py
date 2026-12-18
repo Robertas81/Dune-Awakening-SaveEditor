@@ -7,6 +7,7 @@ import pytest
 from dune_save_editor.research import load_blueprint_catalog, load_research_catalog
 from dune_save_editor.save_file import (
     MAX_BLUEPRINT_USES,
+    MAX_WATER_STORAGE_AMOUNT,
     DuneSave,
     InventoryError,
     SaveChangedError,
@@ -1146,4 +1147,107 @@ def test_unlock_all_skill_trees_sets_key_gates_and_round_trips(tmp_path):
     assert body["ModuleData"]['(TagName="Skills.Ability.CablePull")']["SkillPointsSpent"] == 1
     assert body["ModuleData"]['(TagName="Skills.Key.Mentat1")']["SkillPointsSpent"] == 1
     assert body["ModuleData"]['(TagName="Skills.Key.CapstoneWeaponry")']["SkillPointsSpent"] == 1
+    reopened.close()
+
+
+def test_water_storages_discovery_and_update_round_trip(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    save._db.executescript(
+        """
+        CREATE TABLE vehicle_modules (
+            id INTEGER PRIMARY KEY,
+            vehicle_id INTEGER NOT NULL,
+            template_id TEXT NOT NULL,
+            stats BLOB,
+            quality_level INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        CREATE TABLE placeables (
+            id INTEGER PRIMARY KEY,
+            owner_entity_id INTEGER,
+            building_type TEXT,
+            is_hologram INTEGER DEFAULT 0,
+            last_placed_by_player_id INTEGER
+        ) STRICT;
+        CREATE TABLE actor_fgl_entities (
+            actor_id INTEGER NOT NULL,
+            entity_id INTEGER NOT NULL,
+            slot_name TEXT NOT NULL,
+            PRIMARY KEY (actor_id, entity_id)
+        ) STRICT;
+        CREATE TABLE fgl_entities (
+            entity_id INTEGER PRIMARY KEY,
+            components BLOB NOT NULL
+        ) STRICT;
+        INSERT INTO vehicles VALUES (40);
+        INSERT INTO actors (id, class, properties, gas_attributes)
+            VALUES (
+                40,
+                '/Game/Dune/Systems/Vehicles/Blueprints/FlyingVehicles/'
+                || 'BP_MediumOrnithopter_CHOAM.BP_MediumOrnithopter_CHOAM_C',
+                jsonb('{}'),
+                jsonb('{}')
+            );
+        INSERT INTO permission_actor VALUES (40, '##MediumOrnithopter');
+        INSERT INTO permission_actor_rank VALUES (40, 10, 2);
+        INSERT INTO vehicle_modules VALUES (
+            701,
+            40,
+            'OrnithopterMediumWaterStorage_Unique_1',
+            jsonb('{"FVehicleModuleWaterStorageStats":[[],{}]}'),
+            5
+        );
+        INSERT INTO actors (id, class, properties, gas_attributes)
+            VALUES (
+                60,
+                '/Game/Dune/Systems/Building/Pieces/BP_WaterTower.BP_WaterTower_C',
+                jsonb('{}'),
+                jsonb('{}')
+            );
+        INSERT INTO placeables VALUES (60, 0, 'WaterTower_Placeable', 0, 10);
+        INSERT INTO actor_fgl_entities VALUES (60, 9001, 'Actor');
+        INSERT INTO fgl_entities VALUES (
+            9001,
+            jsonb('{"FWaterStorageComponent":[0,{"m_WaterStored":88820}]}')
+        );
+        """
+    )
+    save.dirty = False
+
+    found = save.water_storages(1)
+    assert len(found) == 2
+    veh_ws, base_ws = found
+    assert (veh_ws.source_kind, veh_ws.owner_kind, veh_ws.owner_id, veh_ws.water_stored) == (
+        "vehicle_module",
+        "Assault Ornithopter",
+        40,
+        0,
+    )
+    assert veh_ws.quality_level == 5
+    assert (base_ws.source_kind, base_ws.owner_kind, base_ws.owner_id, base_ws.water_stored) == (
+        "placeable",
+        "Water Tower",
+        60,
+        88820,
+    )
+
+    assert save.update_water_storage(veh_ws, 0) is False
+    assert save.update_water_storage(base_ws, 88820) is False
+    assert not save.dirty
+
+    assert save.update_water_storage(veh_ws, 25000) is True
+    assert save.update_water_storage(base_ws, 100000) is True
+    assert save.dirty
+
+    for bad in (-1, True, MAX_WATER_STORAGE_AMOUNT + 1):
+        with pytest.raises(InventoryError):
+            save.update_water_storage(veh_ws, bad)
+
+    save.save()
+    save.close()
+
+    reopened = DuneSave.open(source)
+    again = reopened.water_storages(1)
+    assert [entry.water_stored for entry in again] == [25000, 100000]
     reopened.close()
