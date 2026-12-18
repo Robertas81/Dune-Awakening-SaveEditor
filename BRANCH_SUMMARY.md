@@ -14,10 +14,11 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
   - Added `CharacterProgression`, `DuneSave.character_progression()`, and `DuneSave.update_character_progression()` to read and edit `TotalXPEarned`, `TotalSkillPoints`, `UnspentSkillPoints`, and `KeystoneBonusSkillPoints` in `fgl_entities` (`FLevelComponent`).
   - Updated `DuneSave.rename_player()`, `update_character_progression()`, and `DuneSave.save()` to atomically sync sibling `SOLO/CharacterData.json` and `SOLO/Level.json` (with backups in `Save Editor Backups/`).
   - Added the **Character Level & Skill Points** section on the Character tab and updated `apply_stats()` to also apply edited character names.
-- **Solari Currency Editing** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
+- **Faction Alignment & Solari Currency Editing** ([`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
+  - Added `has_player_faction_table()`, `player_faction_alignment()`, and `set_player_faction_alignment()` to read/update `player_faction` (`actor_id = player_controller_id`, `faction_id`, `utc_time_faction_change`) so aligned House rank and House NPC vendors unlock cleanly.
   - Added `SOLARI_CURRENCY_ID = 0` alongside `HOUSE_SCRIP_CURRENCY_ID = 1` in `player_virtual_currency_balances` (`EVirtualWallet`).
   - Added shared `_virtual_currency()` / `_set_virtual_currency()` helpers and public `DuneSave.solari()` / `DuneSave.set_solari()` methods.
-  - Added a **Solari** input field above **House Scrip** in the **Currency** section of the Factions tab, loaded in `_populate_factions()` and saved in `apply_factions()`.
+  - Added the **Faction alignment** selector and **Solari** input field to the Factions tab, loaded in `_populate_factions()` and saved in `apply_factions()`.
 - **Complete All Quests & Clear Active Contracts** ([`quests.py`](src/dune_save_editor/quests.py), [`save_file.py`](src/dune_save_editor/save_file.py), [`app.py`](src/dune_save_editor/app.py), [`README.md`](README.md)):
   - Added `all_quests_completion_plan()` to group all unfinished leaf quest objectives by `reset_group` while keeping parent questlines untouched for the game to close and excluding already-completed or batch-completed nodes from `reveal_ids`.
   - Added the **Complete All Quests** button and `_complete_all_quests()` handler (with confirmation prompt and dynamic enabled/disabled state) to the Quests tab.
@@ -61,4 +62,4 @@ Based on **Dune: Awakening Save Editor** `1.0.0a5`.
 ## Tests & Verification
 
 - Added unit and integration tests in [`tests/test_app.py`](tests/test_app.py), [`tests/test_catalog.py`](tests/test_catalog.py), [`tests/test_loadouts.py`](tests/test_loadouts.py), [`tests/test_quests.py`](tests/test_quests.py), and [`tests/test_save_file.py`](tests/test_save_file.py).
-- Verified **90 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and Tkinter UI geometry/smoke checks.
+- Verified **91 passed, 0 failed** tests across `tests/test_*.py` plus static AST/line-length checks and Tkinter UI geometry/smoke checks.

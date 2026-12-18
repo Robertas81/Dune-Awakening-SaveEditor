@@ -71,6 +71,7 @@ from dune_save_editor.update_check import RELEASES_PAGE_URL, ReleaseInfo, check_
 ASSET_DIRECTORY = Path(__file__).with_name("assets")
 ALL_CATEGORIES = "All categories"
 ALL_GRADES = "All grades"
+UNALIGNED_FACTION = "None (Unaligned)"
 RESEARCH_CATEGORY_LABELS = tuple(CATEGORY_LABELS.get(name, name) for name in RESEARCH_CATEGORIES)
 CATALOG_COLUMN_DEFINITIONS = (
     ("name", "Name", 190),
@@ -1813,6 +1814,32 @@ class SaveEditorApp:
             style="Intro.TLabel",
             wraplength=950,
         ).pack(anchor=tk.W, pady=(0, 14))
+        alignment = ttk.Labelframe(parent, text="Faction alignment", padding=12)
+        alignment.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(alignment, text="Aligned faction:").grid(row=0, column=0, sticky=tk.W)
+        self.faction_alignment_variable = tk.StringVar(value=UNALIGNED_FACTION)
+        self.faction_alignment_ids: dict[str, int | None] = {UNALIGNED_FACTION: None}
+        self.faction_alignment_box = ttk.Combobox(
+            alignment,
+            textvariable=self.faction_alignment_variable,
+            values=(UNALIGNED_FACTION,),
+            state=tk.DISABLED,
+            width=24,
+        )
+        self.faction_alignment_box.grid(row=0, column=1, padx=(20, 16), sticky=tk.W)
+        tip(
+            self.faction_alignment_box,
+            "Active aligned House in player_faction. Faction rank and House NPC vendors stay "
+            "locked while Unaligned. Select Atreides or Harkonnen and Apply to unlock.",
+        )
+        ttk.Label(
+            alignment,
+            text=(
+                "Faction rank and House NPC vendors stay locked while Unaligned "
+                "(one House at a time; switch anytime)."
+            ),
+            style="Muted.TLabel",
+        ).grid(row=0, column=2, sticky=tk.W)
         self.faction_rows = ttk.Labelframe(parent, text="Faction reputation", padding=12)
         self.faction_rows.pack(fill=tk.X)
         ttk.Label(self.faction_rows, text="Open a save to load factions.").grid(
@@ -2633,8 +2660,29 @@ class SaveEditorApp:
             child.destroy()
         self.faction_variables.clear()
         if not self.save or self.player_row_id is None:
+            self.faction_alignment_ids = {UNALIGNED_FACTION: None}
+            self.faction_alignment_box.configure(values=(UNALIGNED_FACTION,), state=tk.DISABLED)
+            self.faction_alignment_variable.set(UNALIGNED_FACTION)
             ttk.Label(self.faction_rows, text="Open a save to load factions.").grid(row=0, column=0)
             return
+        factions = self.save.faction_reputations(self.player_row_id)
+        self.faction_alignment_ids = {
+            UNALIGNED_FACTION: None,
+            **{faction.name: faction.faction_id for faction in factions},
+        }
+        if self.save.has_player_faction_table():
+            aligned_id = self.save.player_faction_alignment(self.player_row_id)
+            aligned_name = next(
+                (faction.name for faction in factions if faction.faction_id == aligned_id),
+                UNALIGNED_FACTION,
+            )
+            self.faction_alignment_box.configure(
+                values=tuple(self.faction_alignment_ids), state="readonly"
+            )
+            self.faction_alignment_variable.set(aligned_name)
+        else:
+            self.faction_alignment_box.configure(values=(), state=tk.DISABLED)
+            self.faction_alignment_variable.set("Not stored in this save")
         solari = self.save.solari(self.player_row_id)
         self.solari_entry.configure(state=tk.DISABLED if solari is None else tk.NORMAL)
         self.solari_variable.set("Not stored in this save" if solari is None else str(solari))
@@ -2649,7 +2697,7 @@ class SaveEditorApp:
         ttk.Label(self.faction_rows, text="Maximum").grid(
             row=0, column=3, sticky=tk.W, padx=(20, 0)
         )
-        for row, faction in enumerate(self.save.faction_reputations(self.player_row_id), start=1):
+        for row, faction in enumerate(factions, start=1):
             amount = tk.StringVar(value=str(faction.reputation_amount))
             level = tk.StringVar(value=str(faction.level))
             self.faction_variables[faction.faction_id] = (amount, level)
@@ -2787,6 +2835,11 @@ class SaveEditorApp:
             current_scrip = self.save.house_scrip(self.player_row_id)
             scrip = None if current_scrip is None else int(self.house_scrip_variable.get())
             self.save.update_faction_reputations(self.player_row_id, updates)
+            if self.save.has_player_faction_table():
+                selected_alignment = self.faction_alignment_ids.get(
+                    self.faction_alignment_variable.get()
+                )
+                self.save.set_player_faction_alignment(self.player_row_id, selected_alignment)
             if solari is not None and solari != current_solari:
                 self.save.set_solari(self.player_row_id, solari)
             if scrip is not None and scrip != current_scrip:
@@ -2795,7 +2848,7 @@ class SaveEditorApp:
             messagebox.showerror("Invalid faction reputation or currency", str(exc))
             return
         self._populate_factions()
-        self.status_text.set("Applied faction reputation and currency in memory (not saved yet)")
+        self.status_text.set("Applied faction alignment, reputation and currency (not saved yet)")
 
     def _populate_inventory(self) -> None:
         for row_id in self.inventory_tree.get_children():

@@ -1251,3 +1251,51 @@ def test_water_storages_discovery_and_update_round_trip(tmp_path):
     again = reopened.water_storages(1)
     assert [entry.water_stored for entry in again] == [25000, 100000]
     reopened.close()
+
+
+def test_player_faction_alignment_round_trip_and_validation(tmp_path):
+    source = tmp_path / "game.db"
+    make_save(source)
+    save = DuneSave.open(source)
+    assert not save.has_player_faction_table()
+    assert save.player_faction_alignment(1) is None
+    with pytest.raises(StatError, match="alignment table"):
+        save.set_player_faction_alignment(1, 1)
+
+    save._db.executescript(
+        """
+        CREATE TABLE player_faction (
+            actor_id INTEGER PRIMARY KEY,
+            faction_id INTEGER NOT NULL,
+            utc_time_faction_change INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
+        """
+    )
+    save.dirty = False
+    assert save.has_player_faction_table()
+    assert save.player_faction_alignment(1) is None
+    assert save.set_player_faction_alignment(1, None) is False
+    assert not save.dirty
+
+    assert save.set_player_faction_alignment(1, 1) is True
+    assert save.dirty
+    assert save.player_faction_alignment(1) == 1
+    save.dirty = False
+    assert save.set_player_faction_alignment(1, 1) is False
+    assert not save.dirty
+
+    save.save()
+    save.close()
+
+    reopened = DuneSave.open(source)
+    assert reopened.player_faction_alignment(1) == 1
+    assert reopened.set_player_faction_alignment(1, 2) is True
+    assert reopened.player_faction_alignment(1) == 2
+
+    for bad in (3, 999, True):
+        with pytest.raises(StatError, match="Unknown faction"):
+            reopened.set_player_faction_alignment(1, bad)
+
+    assert reopened.set_player_faction_alignment(1, None) is True
+    assert reopened.player_faction_alignment(1) is None
+    reopened.close()

@@ -14,7 +14,7 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 |---|---|---|
 | **Character level & skill points** | Not editable (specialization tracks only) | **Added Character Level & Skill Points** (`FLevelComponent`: Total XP, Total/Unspent/Keystone Skill Points) on the **Character** tab and syncs `SOLO/Level.json` on Save |
 | **Character rename** | Updated `game.db` only; reverted by `SOLO/CharacterData.json` | Syncs `SOLO/CharacterData.json` on Save (with backup) and applies name changes from **Apply Character Statistics** |
-| **Solari currency** | Only House Scrip (`currency_id = 1`) editable | **Added Solari (`currency_id = 0`) editing** alongside House Scrip on the **Factions** tab |
+| **Faction alignment & Solari** | Reputation & House Scrip only (`player_faction` alignment not editable) | **Added Faction alignment** selector (`None` / `Atreides` / `Harkonnen` / `Smuggler` in `player_faction`) and **Solari (`currency_id = 0`) editing** on the **Factions** tab |
 | **Quest completion** | Finish one objective at a time | **Added Complete All Quests & Clear Active Contracts** to finish all unfinished Journey objectives at once or clear accepted `ContractItem` entries (`inventory_type = 29`) |
 | **Spawned item stats & max grade** | Copies raw `stats` (cloning damage & mods); adds whatever grade row is selected with no grade upgrade button | **Starts clean** (`fresh_item_stats()`), defaults **Always max grade** ON (spawns graded gear at Grade 5), adds **Max Grade** button for existing inventory gear, and defaults Research **Augment grade** to `5` |
 | **Backup restore** | Returned non-existent safety path; error path still reported `"Restored ..."` | Fixes dialog button clipping/scrolling, sorts newest-first by mtime, restores matching `SOLO/` backups, returns actual safety path, and aborts cleanly on `OSError` |
@@ -26,7 +26,7 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 | **Item Capacities & Refill to Max** | Water, blood, and fuel amounts inside containers were hidden and uneditable | **Added `Capacity (Current/Max)` column plus Capacity… & Refill to Max** for water literjons, blood sacks (`FFillableItemStats`), and vehicle fuel cells (`FFuelContainerStats`) |
 | **Inventory Item Presets** | No multi-item preset workflow (mod presets only) | **Added Item preset toolbar (`Add Preset`, `Save Preset As…`, `Delete Preset`)** stored in `~/.dune_save_editor_inventory_presets.json` to save & spawn full vehicle kits, armor sets, modded weapons, and filled containers |
 | **Skill Trees & Capstones Unlock** | Could edit XP/skill points only; `Skills.Key.*` trainer gates stayed locked | **Added Unlock All Skill Trees & Capstones** (Character & Specializations tabs) to unlock all 30 `Skills.Key.*` school tier & capstone gates in `FLevelComponent.ModuleData` without spending skill points |
-| **Test suite** | 62 baseline tests | **90 passing tests** (+28 new feature & regression tests) |
+| **Test suite** | 62 baseline tests | **91 passing tests** (+29 new feature & regression tests) |
 
 ## What you can edit
 
@@ -34,7 +34,7 @@ Edit your Dune: Awakening PC solo save. **Alpha 5 (`1.0.0a5`)** - experimental, 
 - **Water Storage:** view and edit stored water (mL) for installed vehicle water storage modules (`FVehicleModuleWaterStorageStats`) and owned base water towers/cisterns (`FWaterStorageComponent`) on its own sidebar tab.
 - **Character Statistics:** character name, character XP & skill points (character level), **Unlock All Skill Trees & Capstones** (`Skills.Key.*` school tier and branch capstone gates), health, Intel Points, hydration, heat, spice, and more, plus a save overview.
 - **Specializations & Level:** XP and level for all five tracks, a perk overview with bonus totals, and perk unlocking.
-- **Faction Reputation:** Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.
+- **Faction Reputation:** active aligned faction (**Atreides** / **Harkonnen** / **Smuggler** / **None**), Atreides, Harkonnen, and Smuggler levels and points, plus your Solari and House Scrip balances.
 - **Quests:** browse every quest, finish single objectives, or complete all unfinished objectives at once (plus clear active accepted Contracts).
 - **Research:** unlock schematics, buildings and sets from the research tree, sorted by tier, plus unhide and learn all 456 Unique blueprints and 160 Augmentation blueprints with a chosen learned-use count and Augment grade.
 

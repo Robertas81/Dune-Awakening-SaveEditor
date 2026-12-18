@@ -740,6 +740,77 @@ class DuneSave:
                 amounts[name.casefold()] = amount
         return amounts
 
+    def has_player_faction_table(self) -> bool:
+        return self._table_has_columns(
+            "player_faction", {"actor_id", "faction_id", "utc_time_faction_change"}
+        )
+
+    def player_faction_alignment(self, player_row_id: int) -> int | None:
+        """Active aligned faction ID from ``player_faction``, or None if unaligned."""
+        if not self.has_player_faction_table():
+            return None
+        controller_id = self._player_actor_ids(player_row_id)["controller"]
+        row = self._db.execute(
+            """
+            SELECT pf.faction_id, f.name
+            FROM player_faction AS pf
+            JOIN factions AS f ON f.id = pf.faction_id
+            WHERE pf.actor_id = ?
+            LIMIT 1
+            """,
+            (controller_id,),
+        ).fetchone()
+        if not row or str(row[1]).casefold() == "none":
+            return None
+        return int(row[0])
+
+    def set_player_faction_alignment(
+        self, player_row_id: int, faction_id: int | None
+    ) -> bool:
+        """Align the player's controller actor with a faction in ``player_faction``."""
+        if not self.has_player_faction_table():
+            raise StatError("This save has no player faction alignment table")
+        controller_id = self._player_actor_ids(player_row_id)["controller"]
+        existing = self._db.execute(
+            "SELECT faction_id FROM player_faction WHERE actor_id = ? LIMIT 1",
+            (controller_id,),
+        ).fetchone()
+
+        if faction_id is None:
+            if existing is None:
+                return False
+            with self._db:
+                self._db.execute(
+                    "DELETE FROM player_faction WHERE actor_id = ?", (controller_id,)
+                )
+            self.dirty = True
+            return True
+
+        if isinstance(faction_id, bool) or not isinstance(faction_id, int):
+            raise StatError("Unknown faction")
+        known_ids = {
+            int(row[0])
+            for row in self._db.execute("SELECT id FROM factions WHERE lower(name) <> 'none'")
+        }
+        if faction_id not in known_ids:
+            raise StatError("Unknown faction")
+        if existing is not None and int(existing[0]) == faction_id:
+            return False
+
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO player_faction (actor_id, faction_id, utc_time_faction_change)
+                VALUES (?, ?, ?)
+                ON CONFLICT(actor_id) DO UPDATE SET
+                    faction_id = excluded.faction_id,
+                    utc_time_faction_change = excluded.utc_time_faction_change
+                """,
+                (controller_id, faction_id, int(time.time())),
+            )
+        self.dirty = True
+        return True
+
     def _virtual_currency(self, player_row_id: int, currency_id: int) -> int | None:
         """Virtual currency balance, 0 when no row exists, None without a wallet table."""
         if not self._table_has_columns(
