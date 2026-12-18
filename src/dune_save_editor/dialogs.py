@@ -157,9 +157,13 @@ class ScrollFrame(ttk.Frame):
 
     @classmethod
     def _find_scroll_frame(cls, event: tk.Event) -> tuple[tk.Misc | None, ScrollFrame | None]:
+        widget = getattr(event, "widget", None)
+        if not isinstance(widget, tk.Misc):
+            # Tcl-created popdowns (e.g. Combobox listboxes) arrive as raw path strings.
+            return None, None
         try:
-            target = event.widget.winfo_containing(event.x_root, event.y_root)
-        except tk.TclError:
+            target = widget.winfo_containing(event.x_root, event.y_root)
+        except (tk.TclError, KeyError):
             target = None
         current: tk.Misc | None = target
         while current is not None:

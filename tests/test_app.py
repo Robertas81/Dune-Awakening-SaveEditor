@@ -244,3 +244,33 @@ def test_inventory_label_handles_storage_bank_and_zero_slot_vehicle():
         )
         == "Assault Ornithopter #592 — 0 item slots (Water Storage) (inventory 534)"
     )
+
+
+def test_scroll_frame_ignores_tcl_popdown_string_widgets():
+    from types import SimpleNamespace
+
+    from dune_save_editor.dialogs import ScrollFrame
+
+    str_event = SimpleNamespace(
+        widget=".!combobox.popdown.f.l", x_root=100, y_root=100, num="??", delta=120
+    )
+    assert ScrollFrame._find_scroll_frame(str_event) == (None, None)
+    ScrollFrame._dispatch_wheel(str_event)
+    ScrollFrame._dispatch_shift_wheel(str_event)
+
+    # Verify KeyError from nametowidget inside winfo_containing is also handled safely
+    import tkinter as tk
+
+    class _KeyErrorWidget(tk.Misc):
+        def winfo_containing(self, _x, _y, displayof=0):
+            raise KeyError(".!combobox.popdown.f.l")
+
+    key_event = SimpleNamespace(
+        widget=_KeyErrorWidget.__new__(_KeyErrorWidget),
+        x_root=100,
+        y_root=100,
+        num="??",
+        delta=-120,
+    )
+    assert ScrollFrame._find_scroll_frame(key_event) == (None, None)
+    ScrollFrame._dispatch_wheel(key_event)
